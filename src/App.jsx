@@ -114,7 +114,7 @@ function base64ToBytes(base64) {
   return bytes;
 }
 
-/** Pera Wallet connection and single-transaction signing. */
+/** Pera Wallet connection and transaction-group signing. */
 function usePeraWallet(chainId) {
   const [address, setAddress] = useState(null);
   const [connecting, setConnecting] = useState(false);
@@ -185,19 +185,24 @@ function usePeraWallet(chainId) {
     }
   }, []);
 
-  const sign = useCallback(async (unsignedBase64, signer) => {
+  const signGroup = useCallback(async (unsignedBase64List, signer) => {
     const pera = peraRef.current;
     if (!pera) throw new Error('Wallet is not connected.');
-    const txn = algosdk.decodeUnsignedTransaction(base64ToBytes(unsignedBase64));
+    const txns = (unsignedBase64List || []).map((item) =>
+      algosdk.decodeUnsignedTransaction(base64ToBytes(item))
+    );
+    if (!txns.length) throw new Error('Nothing to sign.');
     const signed = await pera.signTransaction(
-      [[{ txn, signers: [signer], message: 'Adopt your Pocket Pal NFT' }]],
+      [txns.map((txn) => ({ txn, signers: [signer], message: 'Buy a Toke Pal NFT' }))],
       signer
     );
-    if (!signed?.length) throw new Error('The wallet did not return a signed transaction.');
-    return bytesToBase64(signed[0]);
+    if (!signed?.length || signed.length !== txns.length) {
+      throw new Error('The wallet did not return all signed transactions.');
+    }
+    return signed.map((item) => bytesToBase64(item));
   }, []);
 
-  return { address, connecting, connect, disconnect, sign };
+  return { address, connecting, connect, disconnect, signGroup };
 }
 
 /** Budling sticker face: the brand mark. */
@@ -442,7 +447,9 @@ function PalPod({
   const busy = mint.step !== 'idle';
   const inProgress = Boolean(state?.inProgress) && !busy;
   const demo = mode === 'demo';
+  const price = Number(config.mintCostMicroAlgos) / 1_000_000;
   const requiredAlgo = Number(config.requiredSpendableMicroAlgos) / 1_000_000;
+  const salesOpen = demo || Boolean(config.sale?.ready);
 
   useEffect(() => {
     setReaction(null);
@@ -475,28 +482,41 @@ function PalPod({
     else if (demo) label = 'Tucking it in…';
     else label = 'Confirming on-chain…';
   } else if (soldOut) label = 'All 420 adopted';
-  else if (inProgress) label = 'Mint in progress…';
+  else if (inProgress) label = 'Purchase in progress…';
   else if (demo) label = 'Adopt a random pal · demo';
-  else if (urlTooLong) label = 'Real mint needs a shorter URL';
+  else if (!salesOpen) label = 'Sales open soon';
+  else if (urlTooLong) label = 'Real sales need a shorter URL';
   else if (!address) label = connecting ? 'Connecting…' : 'Connect wallet to adopt';
   else if (checkingWallet) label = 'Checking wallet…';
   else if (insufficient) label = 'Not enough ALGO';
-  else label = `Adopt a random pal · ${Number(config.mintCostMicroAlgos) / 1_000_000} ALGO`;
+  else label = `Adopt a random pal · ${price} ALGO`;
 
   const disabled =
     !loaded ||
     busy ||
     soldOut ||
     inProgress ||
-    (demo ? false : urlTooLong || connecting || checkingWallet || (Boolean(address) && insufficient));
+    (demo ? false : !salesOpen || urlTooLong || connecting || checkingWallet || (Boolean(address) && insufficient));
 
   let helper = null;
   if (!demo && !soldOut) {
-    if (urlTooLong) {
+    if (!salesOpen) {
+      helper = (
+        <div className="pod-helper">
+          <span>Sales are not open yet. The pals are being minted to the treasury. Check back soon.</span>
+          {config.demoEnabled && (
+            <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
+              Try demo mode without a wallet →
+            </button>
+          )}
+        </div>
+      );
+    } else if (urlTooLong) {
       helper = (
         <div className="pod-helper pod-helper-warn">
           <span>
-            One approval = one pal. 0.1 ALGO stays locked in it. 0.001 ALGO network fee.
+            One approval = one pal. You pay {price} ALGO to the treasury. 0.1 ALGO stays locked as the NFT
+            minimum. 0.002 ALGO network fees.
           </span>
           {config.demoEnabled && (
             <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
@@ -508,7 +528,10 @@ function PalPod({
     } else if (!address) {
       helper = (
         <div className="pod-helper">
-          <span>You need Pera Wallet and {requiredAlgo} ALGO spendable to adopt. The 0.1 ALGO stays locked in your pal.</span>
+          <span>
+            You need Pera Wallet and {requiredAlgo} ALGO spendable to buy: {price} ALGO for the pal, 0.1 ALGO
+            locked for the NFT and 0.002 ALGO fees.
+          </span>
           {config.demoEnabled && (
             <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
               Try demo mode without a wallet →
@@ -541,7 +564,7 @@ function PalPod({
           </div>
           {insufficient ? (
             <span className="insufficient">
-              Add ALGO to your wallet first. Each mint needs {requiredAlgo} ALGO spendable.
+              Add ALGO to your wallet first. Each purchase needs {requiredAlgo} ALGO spendable.
               {config.network.faucetUrl && (
                 <>
                   {' '}
@@ -552,7 +575,10 @@ function PalPod({
               )}
             </span>
           ) : (
-            <span className="cost-note">One approval = one pal. 0.1 ALGO stays locked in it. 0.001 ALGO network fee.</span>
+            <span className="cost-note">
+              One approval = one pal. You pay {price} ALGO to the treasury. 0.1 ALGO stays locked in your
+              wallet as the NFT minimum. 0.002 ALGO network fees.
+            </span>
           )}
           {config.demoEnabled && (
             <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
@@ -660,7 +686,7 @@ function PalPod({
 
           {!soldOut && mode === 'real' && urlTooLong && (
             <div className="notice notice-warn">
-              Real minting needs a shorter https address: the metadata link is {assetUrlBytes} bytes and
+              Real sales need a shorter https address: the metadata link is {assetUrlBytes} bytes and
               Algorand allows {maxUrlBytes}. Set <code>PUBLIC_BASE_URL</code> or use demo mode.
             </div>
           )}
@@ -687,7 +713,7 @@ function PalPod({
                   <img className="success-art" src={lastMinted.tokenData?.image || `/a/${lastMinted.token}.png`} alt="" width="56" height="56" />
                   <div className="success-copy">
                     <span className="label label-success">
-                      {lastMinted.demo ? 'Demo adoption complete' : 'Minted on-chain'}
+                      {lastMinted.demo ? 'Demo adoption complete' : 'Yours on-chain'}
                     </span>
                     <strong>
                       Toke Pal #{pad(lastMinted.token)} {lastMinted.demo ? 'is in the demo box' : 'is yours'}
@@ -765,8 +791,8 @@ function FactsStrip({ config }) {
         </div>
         <div className="fact fact-d">
           <span className="fact-num">{cost}</span>
-          <span className="fact-label">ALGO to adopt</span>
-          <span className="fact-sub">0.1 locked in the pal + 0.001 fee</span>
+          <span className="fact-label">ALGO per pal</span>
+          <span className="fact-sub">0.1 ALGO locked for the NFT + 0.002 fees</span>
         </div>
       </div>
     </section>
@@ -785,12 +811,12 @@ function HowItWorks({ config }) {
         <article className="how-card how-1">
           <span className="how-num">01</span>
           <h3>Connect &amp; insert</h3>
-          <p>Connect Pera Wallet. Each mint needs {cost} ALGO spendable. Your keys never leave your wallet.</p>
+          <p>Connect Pera Wallet. Each pal costs {cost} ALGO. Your keys never leave your wallet.</p>
         </article>
         <article className="how-card how-2">
           <span className="how-num">02</span>
           <h3>Press adopt</h3>
-          <p>One approval draws a random pal from the box: one ASA, supply 1, no admin keys, metadata locked by hash.</p>
+          <p>One approval draws a random unsold pal and pays the treasury. You opt in and get the NFT in the same atomic group.</p>
         </article>
         <article className="how-card how-3">
           <span className="how-num">03</span>
@@ -799,8 +825,8 @@ function HowItWorks({ config }) {
         </article>
       </div>
       <p className="how-foot">
-        Real mints run on Algorand <strong>{config.network.label}</strong>. Each mint needs {cost} ALGO spendable:
-        0.1 ALGO stays locked as the account&apos;s asset minimum balance and 0.001 ALGO is the network fee.
+        Real sales run on Algorand <strong>{config.network.label}</strong>. Each pal costs {cost} ALGO:
+        0.1 ALGO stays locked in your wallet as the NFT minimum balance and 0.002 ALGO covers network fees.
         {config.network.faucetUrl && (
           <>
             {' '}Need test ALGO?{' '}
@@ -1070,6 +1096,8 @@ function PalModal({
   const demo = mode === 'demo';
   const explorer = config.network.explorerBase;
   const cost = Number(config.mintCostMicroAlgos) / 1_000_000;
+  const requiredAlgo = Number(config.requiredSpendableMicroAlgos) / 1_000_000;
+  const salesOpen = demo || Boolean(config.sale?.ready);
   const moveInfo = signatureMoveFor(token.palSlug);
   const twistInfo = twistForStrain(token.strain);
   const cardMastery = levelForXp(mastery?.[token.id] || 0);
@@ -1109,6 +1137,9 @@ function PalModal({
       let action = onMint;
       if (demo) {
         label = mintBusy ? 'Adopting…' : 'Adopt a random pal · demo';
+      } else if (!salesOpen) {
+        label = 'Sales open soon';
+        disabled = true;
       } else if (!address) {
         label = connecting ? 'Connecting…' : 'Connect Pera Wallet';
         disabled = disabled || connecting;
@@ -1131,7 +1162,7 @@ function PalModal({
           </p>
           {!demo && address && !balanceLoading && insufficient && (
             <p className="modal-hint modal-hint-warn">
-              Add at least {cost} ALGO spendable first.{' '}
+              Add at least {requiredAlgo} ALGO spendable first.{' '}
               {config.network.faucetUrl && (
                 <a href={config.network.faucetUrl} target="_blank" rel="noreferrer">
                   Open faucet <ArrowIcon size={11} />
@@ -1162,7 +1193,7 @@ function PalModal({
 
         <div className="modal-info">
           <span className="kicker">
-            {record ? (record.mode === 'demo' ? 'Demo adoption' : `Minted on ${config.network.label}`) : `Toke Pal #${pad(token.id)}`}
+            {record ? (record.mode === 'demo' ? 'Demo adoption' : `Owned on ${config.network.label}`) : `Toke Pal #${pad(token.id)}`}
           </span>
           <h2 id="pal-modal-title">{token.pal}</h2>
           <p className="modal-desc">{token.description}</p>
@@ -1319,7 +1350,7 @@ export default function App() {
   const hubRef = useRef(null);
   const mintBusyRef = useRef(false);
 
-  const { address, connecting, connect, disconnect, sign } = usePeraWallet(config?.network?.chainId);
+  const { address, connecting, connect, disconnect, signGroup } = usePeraWallet(config?.network?.chainId);
 
   const showToast = useCallback((type, message, extra = {}) => {
     setToast({ id: Date.now() + Math.random(), type, message, ...extra });
@@ -1503,9 +1534,9 @@ export default function App() {
 
       let response;
       if (mode === 'real') {
-        let signedTxn;
+        let signedTxns;
         try {
-          signedTxn = await sign(prepared.txn, address);
+          signedTxns = await signGroup(prepared.txns, address);
         } catch (signErr) {
           await api('/api/mint/cancel', {
             method: 'POST',
@@ -1514,7 +1545,7 @@ export default function App() {
           prepared = null;
           if (isCancellation(signErr)) {
             setMint({ step: 'idle', error: null, prepared: null });
-            showToast('info', 'Mint cancelled. Nothing was sent.');
+            showToast('info', 'Purchase cancelled. Nothing was sent.');
             return;
           }
           throw new Error(errorText(signErr));
@@ -1522,7 +1553,7 @@ export default function App() {
         setMint({ step: 'confirming', error: null, prepared });
         response = await api('/api/mint/submit', {
           method: 'POST',
-          body: JSON.stringify({ mode: 'real', attemptId: prepared.attemptId, signedTxn }),
+          body: JSON.stringify({ mode: 'real', attemptId: prepared.attemptId, signedTxns }),
         });
       } else {
         // Small pause so the demo feels like the real confirm step.
@@ -1549,7 +1580,7 @@ export default function App() {
         message:
           mode === 'demo'
             ? `Demo adoption complete: Toke Pal #${pad(record.token)}.`
-            : `Toke Pal #${pad(record.token)} is on-chain. ASA #${record.assetId}.`,
+            : `Toke Pal #${pad(record.token)} is yours. Paid ${Number(record.priceMicroAlgos) / 1_000_000} ALGO. ASA #${record.assetId}.`,
         record: richRecord,
       });
       if (mode === 'real') loadBalance();
@@ -1560,12 +1591,12 @@ export default function App() {
           body: JSON.stringify({ mode, attemptId: prepared.attemptId }),
         }).catch(() => {});
       }
-      setMint({ step: 'idle', error: err.message || 'The mint did not finish. Please try again.', prepared: null });
+      setMint({ step: 'idle', error: err.message || 'The purchase did not finish. Please try again.', prepared: null });
       loadState(mode).catch(() => {});
     } finally {
       mintBusyRef.current = false;
     }
-  }, [address, collection, config, handleConnect, loadBalance, loadState, mode, showToast, sign, state]);
+  }, [address, collection, config, handleConnect, loadBalance, loadState, mode, showToast, signGroup, state]);
 
   const selectTab = useCallback((key, options = {}) => {
     if (!HUB_KEYS.includes(key)) return;
@@ -1674,7 +1705,7 @@ export default function App() {
   const maxUrlBytes = config?.assetUrlMaxBytes || 96;
   const urlTooLong = assetUrlBytes > maxUrlBytes;
 
-  const required = config ? BigInt(config.requiredSpendableMicroAlgos) : 101000n;
+  const required = config ? BigInt(config.requiredSpendableMicroAlgos) : 5102000n;
   const spendable = balance.data ? BigInt(balance.data.spendableMicroAlgos) : null;
   const insufficient = mode === 'real' && Boolean(address) && spendable !== null && spendable < required;
   const checkingWallet = mode === 'real' && Boolean(address) && balance.loading && !balance.data;

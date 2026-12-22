@@ -1,15 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const STATE_VERSION = 2;
+
 const EMPTY_STATE = () => ({
-  version: 1,
+  version: STATE_VERSION,
+  assets: {},
   mints: { real: [], demo: [] },
   attempts: {},
 });
 
 function repairState(raw) {
-  const state = raw && typeof raw === 'object' ? raw : EMPTY_STATE();
-  state.version ||= 1;
+  // Version 1 ledgers came from the old flow, where each buyer minted their
+  // own ASA. The treasury flow mints every token up front, and sales records
+  // point at those ASAs, so old records and attempts do not apply.
+  if (!raw || typeof raw !== 'object' || raw.version !== STATE_VERSION) return EMPTY_STATE();
+  const state = raw;
+  state.assets ||= {};
   state.mints ||= { real: [], demo: [] };
   state.mints.real ||= [];
   state.mints.demo ||= [];

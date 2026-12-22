@@ -16,13 +16,26 @@ export function isValidAddress(address) {
   }
 }
 
+/** Decode a 25-word Algorand recovery phrase into the treasury account. */
+export function accountFromMnemonic(mnemonic) {
+  const phrase = String(mnemonic || '').trim().replace(/\s+/g, ' ');
+  if (!phrase) return null;
+  let account;
+  try {
+    account = algosdk.mnemonicToSecretKey(phrase);
+  } catch {
+    throw new Error('TREASURY_MNEMONIC is not a valid 25-word Algorand recovery phrase.');
+  }
+  return { address: account.addr.toString(), sk: account.sk };
+}
+
 /**
  * Build an unsigned ASA creation transaction for one 1-of-1 NFT.
  * total=1 and decimals=0 make it a non-divisible NFT. No manager, reserve,
  * freeze or clawback addresses are set, so the asset is immutable.
  */
-export async function buildAssetCreateTxn(algod, { address, token, metadata }) {
-  const suggestedParams = await algod.getTransactionParams().do();
+export async function buildAssetCreateTxn(algod, { address, token, metadata, suggestedParams }) {
+  const params = suggestedParams || (await algod.getTransactionParams().do());
   const note = new TextEncoder().encode(token.name);
   const txn = algosdk.makeAssetCreateTxnWithSuggestedParamsFromObject({
     sender: address,
@@ -34,12 +47,53 @@ export async function buildAssetCreateTxn(algod, { address, token, metadata }) {
     assetURL: metadata.url,
     assetMetadataHash: new Uint8Array(metadata.hash),
     note,
-    suggestedParams,
+    suggestedParams: params,
   });
   return {
     txn,
     txnId: txn.txID(),
     unsignedBase64: Buffer.from(algosdk.encodeUnsignedTransaction(txn)).toString('base64'),
+  };
+}
+
+/**
+ * Build the three transactions for one sale. The buyer signs the payment to
+ * the treasury and the opt-in for the NFT; the server signs the treasury's
+ * NFT transfer. All three share one group ID, so the chain runs them together
+ * or not at all.
+ */
+export async function buildSaleGroup(algod, { buyer, treasuryAddress, assetId, priceMicroAlgos, tokenName }) {
+  const suggestedParams = await algod.getTransactionParams().do();
+  const payment = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
+    sender: buyer,
+    receiver: treasuryAddress,
+    amount: BigInt(priceMicroAlgos),
+    note: new TextEncoder().encode(tokenName),
+    suggestedParams,
+  });
+  const optIn = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
+    sender: buyer,
+    receiver: buyer,
+    amount: 0n,
+    assetIndex: BigInt(assetId),
+    suggestedParams,
+  });
+  const transfer = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
+    sender: treasuryAddress,
+    receiver: buyer,
+    amount: 1n,
+    assetIndex: BigInt(assetId),
+    suggestedParams,
+  });
+  algosdk.assignGroupID([payment, optIn, transfer]);
+  return {
+    payment,
+    optIn,
+    transfer,
+    paymentBase64: Buffer.from(algosdk.encodeUnsignedTransaction(payment)).toString('base64'),
+    optInBase64: Buffer.from(algosdk.encodeUnsignedTransaction(optIn)).toString('base64'),
+    transferBase64: Buffer.from(algosdk.encodeUnsignedTransaction(transfer)).toString('base64'),
+    groupId: Buffer.from(payment.group).toString('base64'),
   };
 }
 
@@ -68,7 +122,7 @@ export function verifySignedTxn(signedBase64, { txnId, address }) {
   if (!txn || txn.txID() !== txnId) {
     throw new AppError(
       400,
-      'The signed transaction does not match the mint this server prepared. Please try again.',
+      'The signed transaction does not match the purchase this server prepared. Please try again.',
       'TXN_MISMATCH'
     );
   }
@@ -80,7 +134,7 @@ export function verifySignedTxn(signedBase64, { txnId, address }) {
   }
 
   // Verify the Ed25519 signature over the canonical transaction bytes against
-  // the wallet address that will pay for the mint.
+  // the wallet address that will pay for the purchase.
   let signatureOk = false;
   try {
     const publicKey = algosdk.decodeAddress(address).publicKey;
@@ -108,28 +162,29 @@ export function verifySignedTxn(signedBase64, { txnId, address }) {
   if (decoded.sgnr && decoded.sgnr.toString() !== address) {
     throw new AppError(
       400,
-      'This wallet is rekeyed, which this minter does not support. Use a standard account.',
+      'This wallet is rekeyed, which this shop does not support. Use a standard account.',
       'REKEYED_ACCOUNT'
     );
   }
   return Buffer.from(algosdk.encodeMsgpack(decoded));
 }
 
-/** Submit a signed transaction and wait for it to confirm. Returns the new ASA ID. */
-export async function submitAndConfirm(algod, signedBlob, txId, waitRounds = 8) {
+/**
+ * Submit a signed transaction group and wait for it to confirm. An atomic
+ * group confirms as a whole or not at all.
+ */
+export async function submitGroupAndConfirm(algod, blobs, waitTxId, waitRounds = 8) {
   let sendError = null;
   try {
-    await algod.sendRawTransaction(signedBlob).do();
+    await algod.sendRawTransaction(blobs).do();
   } catch (err) {
     sendError = err;
   }
-  if (sendError) {
-    throw sendError;
-  }
+  if (sendError) throw sendError;
 
   let pending;
   try {
-    pending = await algosdk.waitForConfirmation(algod, txId, waitRounds);
+    pending = await algosdk.waitForConfirmation(algod, waitTxId, waitRounds);
   } catch (err) {
     if (/Transaction Rejected:/i.test(String(err?.message || ''))) {
       const reason = String(err.message).replace(/^Transaction Rejected:\s*/i, '');
@@ -142,23 +197,13 @@ export async function submitAndConfirm(algod, signedBlob, txId, waitRounds = 8) 
     }
     throw new AppError(
       504,
-      `Transaction ${txId} was sent, but it is not confirmed yet. Check the explorer before you try again.`,
+      `Transaction ${waitTxId} was sent, but it is not confirmed yet. Check the explorer before you try again.`,
       'CONFIRMATION_TIMEOUT',
-      { txId }
-    );
-  }
-
-  if (pending.assetIndex === undefined || pending.assetIndex === null) {
-    throw new AppError(
-      502,
-      `Transaction ${txId} confirmed, but the node did not return an asset ID. Check the explorer.`,
-      'MISSING_ASSET_ID',
-      { txId }
+      { txId: waitTxId }
     );
   }
 
   return {
-    assetId: pending.assetIndex.toString(),
     confirmedRound: pending.confirmedRound === undefined ? null : pending.confirmedRound.toString(),
   };
 }
@@ -167,7 +212,7 @@ function statusOf(err) {
   return err?.status ?? err?.response?.status ?? err?.statusCode ?? null;
 }
 
-/** Balance in microAlgos, used to warn about ALGO needed for the next mint. */
+/** Balance in microAlgos, used to warn about ALGO needed for the next purchase. */
 export async function getAccountSummary(algod, address) {
   try {
     const info = await algod.accountInformation(address).do();
@@ -224,16 +269,16 @@ export function friendlyNodeError(err) {
     .replace(/\s+/g, ' ')
     .trim();
   if (/overspend/i.test(text)) {
-    return 'the account does not have enough spendable ALGO for this mint (0.1 ALGO is locked and 0.001 ALGO is the fee).';
+    return 'a wallet does not have enough spendable ALGO for this purchase (the buyer needs the price + 0.1 ALGO locked for the NFT + fees; the treasury needs a small fee).';
   }
   if (/underflow/i.test(text)) {
-    return 'the account does not have enough ALGO. Each mint needs 0.101 ALGO spendable.';
+    return 'a wallet does not have enough ALGO. The buyer needs the price + 0.1 ALGO locked for the NFT + fees.';
   }
   if (/txn dead|lastvalid/i.test(text)) {
     return 'the transaction expired before it was sent. Please try again.';
   }
   if (/below min|minimum balance/i.test(text)) {
-    return 'the account would drop below its minimum ALGO balance. Add ALGO and try again.';
+    return 'a wallet would drop below its minimum ALGO balance. Add ALGO and try again.';
   }
   return text.length > 180 ? `${text.slice(0, 177).trimEnd()}…` : text;
 }

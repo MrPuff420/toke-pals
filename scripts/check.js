@@ -3,9 +3,11 @@
  * End-to-end checks that do not need a funded wallet:
  *  - 420 unique 1024x1024 pal portrait art files and traits
  *  - ARC-3 metadata + image integrity hash + 32-byte metadata hash
- *  - real asset-create transaction built from live TestNet params
- *  - one-at-a-time lock, cancel, submit validation, random draw without repeats, 420 cap (demo ledger)
- *  - wallet-signed transaction verified and rejected as expected by TestNet
+ *  - mint-all: every token minted to the treasury in groups of 16 or fewer, resumable
+ *  - sale flow: atomic 3-txn group (pay, opt-in, transfer), signatures, random draw, 420 cap
+ *  - one-at-a-time lock, cancel, wrong signer, tampered payment, missing treasury
+ *  - live TestNet rejection releases the slot
+ *  - online ledger (Upstash REST), holdings, metadata URL guard, Signature Moves
  */
 process.env.SUPPRESS_ERROR_LOGS = '1';
 import assert from 'node:assert/strict';
@@ -14,29 +16,47 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import algosdk from 'algosdk';
-import { buildRuntime, createApp } from '../server/index.js';
+import { buildRuntime } from '../server/index.js';
 import { verifySignedTxn } from '../server/algorand.js';
 import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
+import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createStore, createUpstashRemote } from '../server/store.js';
 import { PAL_SLUGS, SIGNATURE_MOVES, signatureMoveFor, stepPal } from '../src/flickPhysics.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nugz-check-'));
 const stateFile = path.join(tempDir, 'mints.json');
 const PUBLIC = 'https://nugz.test';
-const runtime = await buildRuntime({
-  env: {
-    ...process.env,
-    PUBLIC_BASE_URL: PUBLIC,
-    DEMO_ENABLED: 'true',
-    UPSTASH_REDIS_REST_URL: '',
-    UPSTASH_REDIS_REST_TOKEN: '',
-  },
-  stateFile,
-});
-const { app, collection, minter, algod, config } = runtime;
+const PRICE = 5_000_000;
+
+// Throwaway accounts that exist only for these checks.
+const treasuryAccount = algosdk.generateAccount();
+const treasury = { address: treasuryAccount.addr.toString(), sk: treasuryAccount.sk };
+const mnemonic = algosdk.secretKeyToMnemonic(treasuryAccount.sk);
+const buyerAccount = algosdk.generateAccount();
+const buyer = buyerAccount.addr.toString();
+
+const cleanEnv = {
+  ALGORAND_NETWORK: 'testnet',
+  PUBLIC_BASE_URL: PUBLIC,
+  DEMO_ENABLED: 'true',
+  UPSTASH_REDIS_REST_URL: '',
+  UPSTASH_REDIS_REST_TOKEN: '',
+  TREASURY_MNEMONIC: mnemonic,
+  SALE_PRICE_MICRO_ALGOS: '',
+  ALGOD_SERVER: '',
+  ALGOD_TOKEN: '',
+  ALGOD_PORT: '',
+};
+
+const runtime = await buildRuntime({ env: { ...process.env, ...cleanEnv }, stateFile });
+const { app, collection, minter, algod, config, store } = runtime;
+assert.equal(runtime.treasury.address, treasury.address, 'treasury decoded from env');
 
 const server = await new Promise((resolve) => {
   const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  // Long gaps between HTTP calls (stub mint loops) must not close idle sockets.
+  s.keepAliveTimeout = 300000;
+  s.headersTimeout = 310000;
 });
 const base = `http://127.0.0.1:${server.address().port}`;
 
@@ -62,6 +82,18 @@ function pass(name) {
   console.log(`ok - ${name}`);
 }
 
+/** Sign a list of unsigned base64 transactions with one account. */
+function signFor(account, base64List) {
+  return base64List.map((item) =>
+    Buffer.from(
+      algosdk.signTransaction(
+        algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(item, 'base64'))),
+        account.sk
+      ).blob
+    ).toString('base64')
+  );
+}
+
 try {
   // 1. collection integrity
   assert.equal(collection.total, 420);
@@ -84,11 +116,19 @@ try {
   assert.equal(collectionData.tokens.filter((token) => token.holo).length, 84, '84 holo pieces');
   pass('420 unique 1024x1024 pal portraits with 420 pal/strain/hangout combinations');
 
-  // 2. API config / collection / art / metadata
+  // 2. API config / collection / art / metadata, plus closed sales before minting
   const configRes = await call('GET', '/api/config');
   assert.equal(configRes.status, 200);
   assert.equal(configRes.json.total, 420);
   assert.equal(configRes.json.network.key, 'testnet');
+  assert.equal(configRes.json.mintCostMicroAlgos, String(PRICE));
+  assert.equal(configRes.json.requiredSpendableMicroAlgos, String(PRICE + 100000 + 2000));
+  assert.deepEqual(configRes.json.sale, {
+    priceMicroAlgos: PRICE,
+    treasuryAddress: treasury.address,
+    mintedCount: 0,
+    ready: false,
+  });
   const colRes = await call('GET', '/api/collection');
   assert.equal(colRes.status, 200);
   assert.equal(colRes.json.tokens.length, 420);
@@ -112,117 +152,446 @@ try {
   assert.equal(meta.background_color, '3C2458');
   assert.deepEqual(Object.keys(meta.properties.stats).sort(), ['chill', 'giggles', 'munchies', 'zoomies']);
   assert.ok(meta.properties.move.length > 0, 'move name');
-  assert.match(meta.background_color, /^[0-9A-F]{6}$/);
   assert.equal(meta.external_url, `${PUBLIC}/?nug=1#nug-1`);
   const artBytes = fs.readFileSync(path.join(collection.artDir, '001.png'));
   assert.equal(meta.image_integrity, 'sha256-' + crypto.createHash('sha256').update(artBytes).digest('base64'));
   assert.equal((await call('GET', '/m/421.json')).status, 404);
   assert.equal((await call('GET', '/a/0.png')).status, 404);
-  pass('config, collection, art and ARC-3 metadata endpoints');
+  const closedPrep = await call('POST', '/api/mint/prepare', { mode: 'real', address: buyer });
+  assert.equal(closedPrep.status, 503);
+  assert.equal(closedPrep.json.error.code, 'NOT_MINTED');
+  pass('config, sale status (closed until minted), collection, art and ARC-3 metadata endpoints');
 
-  // 3. real transaction shape from live TestNet suggested params
-  const account = algosdk.generateAccount();
-  const address = account.addr.toString();
-  const prepared = await minter.prepare({ mode: 'real', address, baseUrl: PUBLIC });
-  assert.ok(
-    Number.isInteger(prepared.token) && prepared.token >= 1 && prepared.token <= 420,
-    'drawn token id is in range'
+  // Stub Algorand node: assigns an asset id to each ASA-create txn and confirms.
+  const suggested = {
+    fee: 1000n,
+    minFee: 1000n,
+    flatFee: true,
+    firstValid: 5000n,
+    lastValid: 6000n,
+    genesisID: 'testnet-v1.0',
+    genesisHash: new Uint8Array(32),
+  };
+  const sent = [];
+  const pending = new Map();
+  let nextAsset = 800000n;
+  const stubAlgod = {
+    getTransactionParams: () => ({ do: async () => suggested }),
+    sendRawTransaction: (blobs) => ({
+      do: async () => {
+        const list = Array.isArray(blobs) ? blobs : [blobs];
+        const ids = [];
+        for (const blob of list) {
+          const { txn } = algosdk.decodeSignedTransaction(new Uint8Array(blob));
+          const id = txn.txID();
+          if (txn.type === 'acfg') {
+            nextAsset += 1n;
+            pending.set(id, { confirmedRound: 5010n, assetIndex: nextAsset });
+          } else {
+            pending.set(id, { confirmedRound: 5011n });
+          }
+          ids.push(id);
+        }
+        sent.push({ blobs: list, ids });
+        return { txId: ids[0] };
+      },
+    }),
+    status: () => ({ do: async () => ({ lastRound: 5000n }) }),
+    statusAfterBlock: () => ({ do: async () => ({ lastRound: 5001n }) }),
+    pendingTransactionInformation: (txId) => ({
+      do: async () => {
+        const info = pending.get(txId);
+        if (!info) throw new Error(`stub: unknown transaction ${txId}`);
+        return info;
+      },
+    }),
+  };
+
+  // 3. mint all 420 pals to the treasury (stub node): groups, fields, resume, registry
+  const mintStore = await createStore(path.join(tempDir, 'mintall.json'));
+  assert.equal(missingTokens(mintStore, 420).length, 420);
+  const meta1Hash = crypto.createHash('sha256').update(metaBytes).digest('hex');
+
+  const firstBatch = await mintCollection({
+    store: mintStore,
+    collection,
+    algod: stubAlgod,
+    treasury,
+    baseUrl: PUBLIC,
+    limit: 5,
+  });
+  assert.equal(firstBatch.minted, 5);
+  assert.equal(firstBatch.mintedCount, 5);
+  assert.equal(sent.length, 1, 'one group for five tokens');
+  assert.equal(sent[0].blobs.length, 5);
+  const firstTxn = algosdk.decodeSignedTransaction(new Uint8Array(sent[0].blobs[0])).txn;
+  assert.equal(firstTxn.type, 'acfg');
+  assert.equal(firstTxn.sender.toString(), treasury.address);
+  assert.equal(firstTxn.assetConfig.total, 1n);
+  assert.equal(firstTxn.assetConfig.decimals, 0);
+  assert.equal(firstTxn.assetConfig.defaultFrozen, false);
+  assert.equal(firstTxn.assetConfig.assetName, collection.getToken(1).name);
+  assert.equal(firstTxn.assetConfig.unitName, 'TOKE');
+  assert.equal(firstTxn.assetConfig.assetURL, `${PUBLIC}/m/1.json#arc3`);
+  assert.ok(Buffer.byteLength(firstTxn.assetConfig.assetURL) <= 96);
+  assert.equal(firstTxn.assetConfig.manager, undefined);
+  assert.equal(firstTxn.assetConfig.reserve, undefined);
+  assert.equal(firstTxn.assetConfig.freeze, undefined);
+  assert.equal(firstTxn.assetConfig.clawback, undefined);
+  assert.equal(Buffer.from(firstTxn.assetConfig.assetMetadataHash).toString('hex'), meta1Hash);
+  const mintGroupId = Buffer.from(firstTxn.group).toString('base64');
+  assert.equal(firstTxn.group.length, 32);
+  for (const blob of sent[0].blobs) {
+    const decoded = algosdk.decodeSignedTransaction(new Uint8Array(blob));
+    assert.equal(Buffer.from(decoded.txn.group).toString('base64'), mintGroupId, 'one group id');
+    verifySignedTxn(Buffer.from(blob).toString('base64'), {
+      txnId: decoded.txn.txID(),
+      address: treasury.address,
+    });
+  }
+  for (let id = 1; id <= 5; id += 1) {
+    const entry = mintStore.state.assets[String(id)];
+    assert.ok(entry && entry.assetId, `registry has token ${id}`);
+    assert.equal(entry.metadataBase, PUBLIC);
+    assert.equal(entry.txId, sent[0].ids[id - 1]);
+    assert.ok(entry.confirmedRound);
+    assert.ok(entry.mintedAt);
+  }
+
+  const restBatch = await mintCollection({
+    store: mintStore,
+    collection,
+    algod: stubAlgod,
+    treasury,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(restBatch.minted, 415);
+  assert.equal(restBatch.mintedCount, 420);
+  assert.equal(sent.length, 1 + Math.ceil(415 / 16));
+  assert.ok(sent.every((group) => group.blobs.length >= 1 && group.blobs.length <= 16), 'groups are at most 16');
+  assert.equal(sent[1].blobs.length, 16);
+  const allAssetIds = new Set();
+  for (let id = 1; id <= 420; id += 1) {
+    const entry = mintStore.state.assets[String(id)];
+    assert.ok(entry && entry.assetId, `registry has token ${id}`);
+    allAssetIds.add(entry.assetId);
+  }
+  assert.equal(allAssetIds.size, 420, '420 distinct ASAs');
+  const sentBeforeResume = sent.length;
+  const resumed = await mintCollection({ store: mintStore, collection, algod: stubAlgod, treasury, baseUrl: PUBLIC });
+  assert.equal(resumed.minted, 0);
+  assert.equal(resumed.mintedCount, 420);
+  assert.equal(sent.length, sentBeforeResume, 'a finished collection sends nothing');
+  assert.equal(missingTokens(mintStore, 420).length, 0);
+  pass('mint-all: 420 ASAs to the treasury in groups of 16 or fewer, registry saved, resume is a no-op');
+
+  // 4. sale flow: prepare builds an atomic 3-txn group; valid signed group sells the pal
+  const saleMinter = createMinter({
+    store: mintStore,
+    collection,
+    network: config.network,
+    algod: stubAlgod,
+    demoEnabled: true,
+    treasury,
+    salePriceMicroAlgos: PRICE,
+  });
+  assert.deepEqual(saleMinter.saleInfo(), {
+    priceMicroAlgos: PRICE,
+    treasuryAddress: treasury.address,
+    mintedCount: 420,
+    ready: true,
+  });
+
+  const salePrep = await saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
+  assert.ok(Number.isInteger(salePrep.token) && salePrep.token >= 1 && salePrep.token <= 420);
+  const drawnAsset = mintStore.state.assets[String(salePrep.token)];
+  assert.equal(salePrep.assetId, drawnAsset.assetId);
+  assert.equal(salePrep.priceMicroAlgos, String(PRICE));
+  assert.equal(salePrep.requiredMicroAlgos, String(PRICE + 100000 + 2000));
+  assert.equal(salePrep.metadataUrl, `${PUBLIC}/m/${salePrep.token}.json#arc3`);
+  assert.equal(salePrep.txn, undefined, 'old single-txn field is gone');
+  assert.equal(salePrep.txns.length, 2, 'buyer signs two transactions');
+  const payTxn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(salePrep.txns[0], 'base64')));
+  const optInTxn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(salePrep.txns[1], 'base64')));
+  assert.equal(payTxn.type, 'pay');
+  assert.equal(payTxn.sender.toString(), buyer);
+  assert.equal(payTxn.payment.receiver.toString(), treasury.address);
+  assert.equal(payTxn.payment.amount, BigInt(PRICE));
+  assert.equal(optInTxn.type, 'axfer');
+  assert.equal(optInTxn.sender.toString(), buyer);
+  assert.equal(optInTxn.assetTransfer.receiver.toString(), buyer);
+  assert.equal(optInTxn.assetTransfer.amount, 0n);
+  assert.equal(optInTxn.assetTransfer.assetIndex, BigInt(drawnAsset.assetId));
+  const firstAttempt = mintStore.state.attempts[salePrep.attemptId];
+  const transferTxn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(firstAttempt.transferTxn, 'base64')));
+  assert.equal(transferTxn.type, 'axfer');
+  assert.equal(transferTxn.sender.toString(), treasury.address);
+  assert.equal(transferTxn.assetTransfer.receiver.toString(), buyer);
+  assert.equal(transferTxn.assetTransfer.amount, 1n);
+  assert.equal(transferTxn.assetTransfer.assetIndex, BigInt(drawnAsset.assetId));
+  const saleGroupId = Buffer.from(payTxn.group).toString('base64');
+  assert.equal(payTxn.group.length, 32);
+  assert.equal(Buffer.from(optInTxn.group).toString('base64'), saleGroupId);
+  assert.equal(Buffer.from(transferTxn.group).toString('base64'), saleGroupId);
+  assert.equal(firstAttempt.groupId, saleGroupId);
+  assert.equal(firstAttempt.paymentTxnId, payTxn.txID());
+  assert.equal(firstAttempt.optinTxnId, optInTxn.txID());
+  assert.equal(firstAttempt.transferTxnId, transferTxn.txID());
+
+  await assert.rejects(
+    () => saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC }),
+    (err) => err.code === 'MINT_IN_PROGRESS'
   );
-  const drawn = collection.getToken(prepared.token);
-  assert.equal(prepared.mode, 'real');
-  assert.ok(prepared.txn, 'unsigned txn returned');
-  const txn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(prepared.txn, 'base64')));
-  assert.equal(txn.txID(), prepared.txnId);
-  assert.equal(txn.type, 'acfg');
-  assert.equal(txn.sender.toString(), address);
-  assert.equal(txn.assetConfig.total, 1n);
-  assert.equal(txn.assetConfig.decimals, 0);
-  assert.equal(txn.assetConfig.defaultFrozen, false);
-  assert.equal(txn.assetConfig.assetName, drawn.name);
-  assert.equal(txn.assetConfig.unitName, 'TOKE');
-  assert.equal(txn.assetConfig.assetURL, `${PUBLIC}/m/${prepared.token}.json#arc3`);
-  assert.ok(Buffer.byteLength(txn.assetConfig.assetURL) <= 96);
-  assert.equal(txn.assetConfig.manager, undefined);
-  assert.equal(txn.assetConfig.reserve, undefined);
-  assert.equal(txn.assetConfig.freeze, undefined);
-  assert.equal(txn.assetConfig.clawback, undefined);
-  const drawnMetaBytes = Buffer.from(await (await fetch(`${base}/m/${prepared.token}.json`)).arrayBuffer());
-  assert.equal(JSON.parse(drawnMetaBytes.toString('utf8')).image, `${PUBLIC}/a/${prepared.token}.png`);
-  const expectedHash = crypto.createHash('sha256').update(drawnMetaBytes).digest('hex');
-  assert.equal(Buffer.from(txn.assetConfig.assetMetadataHash).toString('hex'), expectedHash);
-  const sigFromAlgod = await algod.getTransactionParams().do();
-  assert.ok(txn.firstValid <= sigFromAlgod.lastValid, 'validity window sane');
-  pass('real mint: unsigned ASA-create txn matches metadata (testnet params)');
+  assert.equal((await saleMinter.getState('real')).inProgress, true);
+  assert.equal(sent.length, 1 + Math.ceil(415 / 16), 'prepare sends nothing');
 
-  // 4. one at a time: second prepare is blocked
-  const blocked = await call('POST', '/api/mint/prepare', { mode: 'real', address });
-  assert.equal(blocked.status, 409);
-  assert.equal(blocked.json.error.code, 'MINT_IN_PROGRESS');
-  const stateDuring = await call('GET', '/api/state?mode=real');
-  assert.equal(stateDuring.json.inProgress, true);
-  assert.equal(stateDuring.json.minted, 0);
-  pass('one at a time: second prepare is blocked while one is pending');
+  // Bad signing data is rejected and the attempt goes back to pending.
+  const buyerSigned = signFor(buyerAccount, salePrep.txns);
+  await assert.rejects(
+    () => saleMinter.submit({ mode: 'real', attemptId: salePrep.attemptId, signedTxns: 'nope' }),
+    (err) => err.code === 'MISSING_SIGNED_TXN'
+  );
+  await assert.rejects(
+    () =>
+      saleMinter.submit({
+        mode: 'real',
+        attemptId: salePrep.attemptId,
+        signedTxns: [Buffer.from('not-a-transaction').toString('base64'), buyerSigned[1]],
+      }),
+    (err) => err.code === 'BAD_SIGNED_TXN'
+  );
+  const otherAccount = algosdk.generateAccount();
+  await assert.rejects(
+    () =>
+      saleMinter.submit({
+        mode: 'real',
+        attemptId: salePrep.attemptId,
+        signedTxns: signFor(otherAccount, salePrep.txns),
+      }),
+    (err) => err.code === 'BAD_SIGNATURE'
+  );
+  assert.equal((await saleMinter.getState('real')).inProgress, true, 'bad signature leaves attempt pending');
 
-  // 5. wrong signature data is rejected and attempt returns to pending
-  const bad = await call('POST', '/api/mint/submit', {
+  // A payment that does not match the price is refused and nothing is sent.
+  mintStore.state.attempts[salePrep.attemptId].priceMicroAlgos = PRICE + 1;
+  const sentBeforeTamper = sent.length;
+  await assert.rejects(
+    () => saleMinter.submit({ mode: 'real', attemptId: salePrep.attemptId, signedTxns: buyerSigned }),
+    (err) => err.code === 'TXN_MISMATCH'
+  );
+  assert.equal(sent.length, sentBeforeTamper, 'tampered payment is never sent');
+  assert.equal(mintStore.state.attempts[salePrep.attemptId], undefined, 'tampered attempt is dropped');
+  assert.equal((await saleMinter.getState('real')).minted, 0);
+
+  // Fresh attempt for a valid purchase.
+  const goodPrep = await saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
+  const goodAttempt = mintStore.state.attempts[goodPrep.attemptId];
+  const goodSigned = signFor(buyerAccount, goodPrep.txns);
+  const sentBeforeSale = sent.length;
+  const sale = await saleMinter.submit({
     mode: 'real',
-    attemptId: prepared.attemptId,
-    signedTxn: Buffer.from('not-a-transaction').toString('base64'),
+    attemptId: goodPrep.attemptId,
+    signedTxns: goodSigned,
   });
-  assert.equal(bad.status, 400);
-  assert.equal(bad.json.error.code, 'BAD_SIGNED_TXN');
-  assert.throws(() => verifySignedTxn('', { txnId: prepared.txnId, address }));
+  assert.equal(sent.length, sentBeforeSale + 1, 'one send call for the group');
+  const group = sent[sent.length - 1];
+  assert.equal(group.blobs.length, 3, 'payment + opt-in + transfer sent as one group');
+  const sentPay = algosdk.decodeSignedTransaction(new Uint8Array(group.blobs[0]));
+  const sentOptIn = algosdk.decodeSignedTransaction(new Uint8Array(group.blobs[1]));
+  const sentTransfer = algosdk.decodeSignedTransaction(new Uint8Array(group.blobs[2]));
+  const sentGroupId = Buffer.from(sentPay.txn.group).toString('base64');
+  assert.equal(sentGroupId, goodAttempt.groupId);
+  assert.equal(Buffer.from(sentOptIn.txn.group).toString('base64'), sentGroupId);
+  assert.equal(Buffer.from(sentTransfer.txn.group).toString('base64'), sentGroupId);
+  assert.equal(sentPay.txn.type, 'pay');
+  assert.equal(sentPay.txn.sender.toString(), buyer);
+  assert.equal(sentPay.txn.payment.receiver.toString(), treasury.address);
+  assert.equal(sentPay.txn.payment.amount, BigInt(PRICE));
+  assert.equal(sentPay.txn.txID(), goodAttempt.paymentTxnId);
+  assert.equal(sentOptIn.txn.txID(), goodAttempt.optinTxnId);
+  assert.equal(sentTransfer.txn.type, 'axfer');
+  assert.equal(sentTransfer.txn.sender.toString(), treasury.address);
+  assert.equal(sentTransfer.txn.assetTransfer.receiver.toString(), buyer);
+  assert.equal(sentTransfer.txn.assetTransfer.amount, 1n);
+  assert.equal(sentTransfer.txn.assetTransfer.assetIndex, BigInt(goodAttempt.assetId));
+  assert.equal(sentTransfer.txn.txID(), goodAttempt.transferTxnId);
+  verifySignedTxn(Buffer.from(group.blobs[2]).toString('base64'), {
+    txnId: goodAttempt.transferTxnId,
+    address: treasury.address,
+  });
+  assert.equal(sale.minted.token, goodPrep.token);
+  assert.equal(sale.minted.assetId, goodAttempt.assetId);
+  assert.equal(sale.minted.txId, goodAttempt.transferTxnId);
+  assert.equal(sale.minted.paymentTxId, goodAttempt.paymentTxnId);
+  assert.equal(sale.minted.priceMicroAlgos, PRICE);
+  assert.equal(sale.minted.owner, buyer);
+  assert.equal(sale.minted.mode, 'real');
+  assert.equal(sale.minted.network, 'testnet');
+  assert.equal(sale.minted.confirmedRound, '5011');
+  assert.equal(sale.state.minted, 1);
+  assert.equal(sale.state.remaining, 419);
+  assert.equal(sale.state.inProgress, false);
+  assert.equal(sale.state.mints.length, 1);
+  assert.equal(mintStore.state.attempts[goodPrep.attemptId], undefined);
+  assert.equal(saleMinter.metadataBaseForToken(goodPrep.token), PUBLIC);
 
-  const other = algosdk.generateAccount();
-  const signedByOther = algosdk.signTransaction(txn, other.sk).blob;
-  const mismatch = await call('POST', '/api/mint/submit', {
+  const cancelPrep = await saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
+  assert.notEqual(cancelPrep.token, goodPrep.token, 'sold pal is never drawn again');
+  assert.equal((await saleMinter.cancel({ mode: 'real', attemptId: cancelPrep.attemptId })).cancelled, true);
+  assert.equal((await saleMinter.getState('real')).inProgress, false);
+
+  // Sell the rest: every pal leaves exactly once, then the box is sold out.
+  const soldTokens = new Set([goodPrep.token]);
+  let guard = 0;
+  while ((await saleMinter.getState('real')).minted < 420) {
+    guard += 1;
+    assert.ok(guard <= 420, 'no extra draws after all tokens are sold');
+    const p = await saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
+    assert.ok(!soldTokens.has(p.token), `token ${p.token} is drawn only once`);
+    const s = await saleMinter.submit({
+      mode: 'real',
+      attemptId: p.attemptId,
+      signedTxns: signFor(buyerAccount, p.txns),
+    });
+    assert.equal(s.minted.token, p.token);
+    assert.equal(s.minted.assetId, mintStore.state.assets[String(p.token)].assetId);
+    soldTokens.add(p.token);
+  }
+  assert.equal(soldTokens.size, 420, 'all 420 tokens sold exactly once');
+  const finalState = await saleMinter.getState('real');
+  assert.equal(finalState.soldOut, true);
+  assert.equal(finalState.remaining, 0);
+  await assert.rejects(
+    () => saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC }),
+    (err) => err.code === 'SOLD_OUT'
+  );
+  pass('sale group: pay + opt-in + treasury transfer in one atomic group; sold pals never return; 420 cap holds');
+
+  // 5. sales stay closed without a treasury wallet or without minted pals
+  const emptyStore = await createStore(path.join(tempDir, 'empty.json'));
+  const noTreasuryMinter = createMinter({
+    store: emptyStore,
+    collection,
+    network: config.network,
+    algod: stubAlgod,
+    demoEnabled: false,
+  });
+  assert.equal(noTreasuryMinter.saleInfo().ready, false);
+  assert.equal(noTreasuryMinter.saleInfo().treasuryAddress, null);
+  await assert.rejects(
+    () => noTreasuryMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC }),
+    (err) => err.code === 'TREASURY_MISSING' && err.status === 503
+  );
+  const noMintStore = await createStore(path.join(tempDir, 'nomint.json'));
+  const noMintMinter = createMinter({
+    store: noMintStore,
+    collection,
+    network: config.network,
+    algod: stubAlgod,
+    demoEnabled: false,
+    treasury,
+  });
+  assert.equal(noMintMinter.saleInfo().ready, false);
+  await assert.rejects(
+    () => noMintMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC }),
+    (err) => err.code === 'NOT_MINTED' && err.status === 503
+  );
+  await assert.rejects(
+    () => noMintMinter.prepare({ mode: 'real', address: 'not-a-wallet', baseUrl: PUBLIC }),
+    (err) => err.code === 'BAD_ADDRESS' && err.status === 400
+  );
+  pass('sales closed without treasury (TREASURY_MISSING) or minted registry (NOT_MINTED); bad address rejected');
+
+  // 6. HTTP sale flow on the live TestNet node: seed the registry, then buy
+  for (let id = 1; id <= 420; id += 1) {
+    store.state.assets[String(id)] = {
+      token: id,
+      assetId: String(700000 + id),
+      txId: `seed-${id}`,
+      confirmedRound: '1',
+      metadataBase: PUBLIC,
+      mintedAt: new Date().toISOString(),
+    };
+  }
+  await store.save();
+
+  const liveConfig = await call('GET', '/api/config');
+  assert.equal(liveConfig.json.sale.ready, true);
+  assert.equal(liveConfig.json.sale.mintedCount, 420);
+  assert.equal(liveConfig.json.sale.treasuryAddress, treasury.address);
+
+  const httpPrep = await call('POST', '/api/mint/prepare', { mode: 'real', address: buyer });
+  assert.equal(httpPrep.status, 200, JSON.stringify(httpPrep.json));
+  assert.equal(httpPrep.json.txns.length, 2);
+  assert.equal(httpPrep.json.metadataUrl, `${PUBLIC}/m/${httpPrep.json.token}.json#arc3`);
+  assert.equal(httpPrep.json.assetId, store.state.assets[String(httpPrep.json.token)].assetId);
+  const httpPay = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(httpPrep.json.txns[0], 'base64')));
+  const httpOptIn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(httpPrep.json.txns[1], 'base64')));
+  assert.equal(httpPay.payment.receiver.toString(), treasury.address);
+  assert.equal(httpPay.payment.amount, BigInt(PRICE));
+  assert.equal(Buffer.from(httpPay.group).toString('base64'), Buffer.from(httpOptIn.group).toString('base64'));
+  assert.ok(httpPay.firstValid >= 1n, 'live TestNet params used');
+
+  const httpBlocked = await call('POST', '/api/mint/prepare', { mode: 'real', address: buyer });
+  assert.equal(httpBlocked.status, 409);
+  assert.equal(httpBlocked.json.error.code, 'MINT_IN_PROGRESS');
+  const httpState = await call('GET', '/api/state?mode=real');
+  assert.equal(httpState.json.inProgress, true);
+  assert.equal(httpState.json.minted, 0);
+
+  const badBlob = await call('POST', '/api/mint/submit', {
     mode: 'real',
-    attemptId: prepared.attemptId,
-    signedTxn: Buffer.from(signedByOther).toString('base64'),
+    attemptId: httpPrep.json.attemptId,
+    signedTxns: [Buffer.from('not-a-transaction').toString('base64'), httpPrep.json.txns[1]],
   });
-  assert.equal(mismatch.status, 400);
-  assert.equal(mismatch.json.error.code, 'BAD_SIGNATURE');
-  assert.equal((await call('GET', '/api/state?mode=real')).json.inProgress, true, 'bad signature leaves attempt pending');
+  assert.equal(badBlob.status, 400);
+  assert.equal(badBlob.json.error.code, 'BAD_SIGNED_TXN');
+  assert.throws(() => verifySignedTxn('', { txnId: httpPay.txID(), address: buyer }));
 
-  // 6. legitimately signed by the (unfunded) sender: TestNet must reject, attempt is released
-  const signed = algosdk.signTransaction(txn, account.sk).blob;
-  const rejected = await call('POST', '/api/mint/submit', {
+  const wrongSigner = await call('POST', '/api/mint/submit', {
     mode: 'real',
-    attemptId: prepared.attemptId,
-    signedTxn: Buffer.from(signed).toString('base64'),
+    attemptId: httpPrep.json.attemptId,
+    signedTxns: signFor(otherAccount, httpPrep.json.txns),
   });
-  assert.equal(rejected.status, 502, JSON.stringify(rejected.json));
-  assert.equal(rejected.json.error.code, 'SUBMIT_FAILED');
-  const stateAfterReject = await call('GET', '/api/state?mode=real');
-  assert.equal(stateAfterReject.json.inProgress, false, 'attempt released after node rejection');
-  assert.equal(stateAfterReject.json.minted, 0);
-  pass('signed txn validation + live TestNet rejection releases the slot');
+  assert.equal(wrongSigner.status, 400);
+  assert.equal(wrongSigner.json.error.code, 'BAD_SIGNATURE');
+  assert.equal((await call('GET', '/api/state?mode=real')).json.inProgress, true, 'wrong signer leaves attempt pending');
 
-  // 7. cancel releases a pending mint
-  const pending2 = await call('POST', '/api/mint/prepare', { mode: 'real', address });
-  assert.equal(pending2.status, 200);
-  assert.ok(pending2.json.token >= 1 && pending2.json.token <= 420, 'cancelled draw released its token');
-  const cancel = await call('POST', '/api/mint/cancel', { mode: 'real', attemptId: pending2.json.attemptId });
-  assert.equal(cancel.status, 200);
-  assert.equal(cancel.json.cancelled, true);
-  const stateAfterCancel = await call('GET', '/api/state?mode=real');
-  assert.equal(stateAfterCancel.json.inProgress, false);
-  pass('cancel releases the pending attempt');
+  // Legitimately signed by the (unfunded) buyer: TestNet must reject, slot is released.
+  const liveReject = await call('POST', '/api/mint/submit', {
+    mode: 'real',
+    attemptId: httpPrep.json.attemptId,
+    signedTxns: signFor(buyerAccount, httpPrep.json.txns),
+  });
+  assert.equal(liveReject.status, 502, JSON.stringify(liveReject.json));
+  assert.equal(liveReject.json.error.code, 'SUBMIT_FAILED');
+  const afterLiveReject = await call('GET', '/api/state?mode=real');
+  assert.equal(afterLiveReject.json.inProgress, false, 'slot released after node rejection');
+  assert.equal(afterLiveReject.json.minted, 0);
 
-  // 8. address validation + account endpoint
+  const pending2 = await call('POST', '/api/mint/prepare', { mode: 'real', address: buyer });
+  assert.equal(pending2.status, 200, JSON.stringify(pending2.json));
+  const cancelRes = await call('POST', '/api/mint/cancel', { mode: 'real', attemptId: pending2.json.attemptId });
+  assert.equal(cancelRes.status, 200);
+  assert.equal(cancelRes.json.cancelled, true);
+  assert.equal((await call('GET', '/api/state?mode=real')).json.inProgress, false);
+  pass('HTTP sale flow: lock, bad signature, wrong signer, live TestNet rejection releases the slot, cancel');
+
+  // 7. address validation + account endpoint
   assert.equal((await call('POST', '/api/mint/prepare', { mode: 'real', address: 'nope' })).status, 400);
-  const accountRes = await call('GET', `/api/account/${address}`);
+  const accountRes = await call('GET', `/api/account/${buyer}`);
   assert.equal(accountRes.status, 200);
-  assert.equal(accountRes.json.address, address);
+  assert.equal(accountRes.json.address, buyer);
   assert.ok(BigInt(accountRes.json.spendableMicroAlgos) >= 0n);
   pass('wallet address validation and balance endpoint');
 
-  // 9. demo ledger: single lock, random draw, full 420 cap, reset
+  // 8. demo ledger: single lock, random draw, full 420 cap, reset
   const demoPrep = await call('POST', '/api/mint/prepare', { mode: 'demo' });
   assert.equal(demoPrep.status, 200);
   const firstDrawn = demoPrep.json.token;
   assert.ok(Number.isInteger(firstDrawn) && firstDrawn >= 1 && firstDrawn <= 420, 'random token id in range');
   assert.equal(demoPrep.json.txn, null);
+  assert.equal(demoPrep.json.txns, null);
   assert.equal(demoPrep.json.metadataUrl, `${PUBLIC}/m/${firstDrawn}.json#arc3`);
   const demoBlocked = await call('POST', '/api/mint/prepare', { mode: 'demo' });
   assert.equal(demoBlocked.status, 409);
@@ -234,10 +603,9 @@ try {
   assert.equal(demoFirst.json.state.minted, 1);
   assert.equal(demoFirst.json.state.remaining, 419);
   const afterDemo = await call('GET', '/api/state?mode=real');
-  assert.equal(afterDemo.json.minted, 0, 'demo mint does not change the real ledger');
-  pass('demo mint flow: prepare, lock, submit, separate real ledger');
+  assert.equal(afterDemo.json.minted, 0, 'demo adoption does not change the real ledger');
+  pass('demo flow: prepare, lock, submit, separate real ledger');
 
-  // Fill the demo ledger quickly through the minter (in-process), then check cap.
   const drawOrder = [firstDrawn];
   const seen = new Set(drawOrder);
   for (let i = 2; i <= 420; i += 1) {
@@ -263,84 +631,46 @@ try {
   assert.equal(reset.status, 200);
   assert.equal(reset.json.state.minted, 0);
   assert.equal(reset.json.state.remaining, 420);
-  pass('420 cap enforced (421st mint is SOLD_OUT), draws are random without repeats, demo resets');
+  pass('420 cap enforced (421st draw is SOLD_OUT), draws are random without repeats, demo resets');
 
-  // 10. real success path against a stub algod: confirm, record asset ID, draw from the rest
-  const successStore = await createStore(path.join(tempDir, 'success.json'));
-  const suggested = {
-    fee: 1000n,
-    minFee: 1000n,
-    flatFee: true,
-    firstValid: 5000n,
-    lastValid: 6000n,
-    genesisID: 'testnet-v1.0',
-    genesisHash: new Uint8Array(32),
-  };
-  const sent = [];
-  const stubAlgod = {
-    getTransactionParams: () => ({ do: async () => suggested }),
-    sendRawTransaction: (blob) => ({ do: async () => { sent.push(blob); return { txId: 'stub' }; } }),
-    status: () => ({ do: async () => ({ lastRound: 5000n }) }),
-    pendingTransactionInformation: () => ({ do: async () => ({ confirmedRound: 5002n, assetIndex: 987654321n }) }),
-    statusAfterBlock: () => ({ do: async () => ({ lastRound: 5001n }) }),
-  };
-  const successMinter = createMinter({
-    store: successStore,
-    collection,
-    network: config.network,
-    algod: stubAlgod,
-    demoEnabled: false,
-  });
-  const minterAccount = algosdk.generateAccount();
-  const minterAddress = minterAccount.addr.toString();
-  const realPrep = await successMinter.prepare({ mode: 'real', address: minterAddress, baseUrl: PUBLIC });
-  const unsigned = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(realPrep.txn, 'base64')));
-  const signedReal = algosdk.signTransaction(unsigned, minterAccount.sk).blob;
-  const realDone = await successMinter.submit({
-    mode: 'real',
-    attemptId: realPrep.attemptId,
-    signedTxn: Buffer.from(signedReal).toString('base64'),
-  });
-  assert.equal(sent.length, 1, 'signed blob sent once');
-  const realToken = realPrep.token;
-  assert.equal(realDone.minted.token, realToken);
-  assert.equal(realDone.minted.assetId, '987654321');
-  assert.equal(realDone.minted.txId, realPrep.txnId);
-  assert.equal(realDone.minted.owner, minterAddress);
-  assert.equal(realDone.minted.network, 'testnet');
-  assert.equal(realDone.minted.mode, 'real');
-  assert.equal(realDone.state.minted, 1);
-  assert.equal(realDone.state.remaining, 419);
-  assert.equal(realDone.state.inProgress, false);
-  assert.equal(successStore.state.attempts[realPrep.attemptId], undefined);
-  assert.equal(successMinter.metadataBaseForToken(realToken), PUBLIC);
-  const secondPrep = await successMinter.prepare({ mode: 'real', address: minterAddress, baseUrl: PUBLIC });
-  assert.ok(secondPrep.token >= 1 && secondPrep.token <= 420, 'second draw is in range');
-  assert.notEqual(secondPrep.token, realToken, 'a minted token is never drawn again');
-  assert.equal((await successMinter.cancel({ mode: 'real', attemptId: secondPrep.attemptId })).cancelled, true);
-  pass('real success path: verify signature, confirm, save ASA ID, draw only from remaining tokens');
-
-  // 11. client-supplied public origin when PUBLIC_BASE_URL is not set (reverse proxy case)
+  // 9. client-supplied public origin when PUBLIC_BASE_URL is not set (reverse proxy case)
   const proxyRuntime = await buildRuntime({
-    env: {
-      ...process.env,
-      PUBLIC_BASE_URL: '',
-      DEMO_ENABLED: 'true',
-      UPSTASH_REDIS_REST_URL: '',
-      UPSTASH_REDIS_REST_TOKEN: '',
-    },
+    env: { ...process.env, ...cleanEnv, PUBLIC_BASE_URL: '' },
     stateFile: path.join(tempDir, 'proxy.json'),
   });
   const proxyServer = await new Promise((resolve) => {
     const s = proxyRuntime.app.listen(0, '127.0.0.1', () => resolve(s));
+    s.keepAliveTimeout = 300000;
+    s.headersTimeout = 310000;
   });
   const proxyBase = `http://127.0.0.1:${proxyServer.address().port}`;
   try {
     const publicOrigin = 'https://nugz.example';
     await fetch(`${proxyBase}/api/config?base=${encodeURIComponent(publicOrigin)}`);
-    const proxiedMeta = await (await fetch(`${proxyBase}/m/7.json`)).json();
-    assert.equal(proxiedMeta.image, `${publicOrigin}/a/7.png`);
-    assert.equal(proxiedMeta.external_url, `${publicOrigin}/?nug=7#nug-7`);
+    const proxySentBefore = sent.length;
+    const proxyMint = await mintCollection({
+      store: proxyRuntime.store,
+      collection,
+      algod: stubAlgod,
+      treasury,
+      baseUrl: publicOrigin,
+      limit: 3,
+    });
+    assert.equal(proxyMint.minted, 3);
+    assert.equal(sent.length, proxySentBefore + 1);
+    const proxyGroup = sent[sent.length - 1];
+    const proxyCreate = algosdk.decodeSignedTransaction(new Uint8Array(proxyGroup.blobs[0])).txn;
+    assert.equal(proxyCreate.assetConfig.assetURL, `${publicOrigin}/m/1.json#arc3`);
+    assert.equal(proxyRuntime.store.state.assets['1'].metadataBase, publicOrigin);
+    const proxiedMetaBytes = Buffer.from(await (await fetch(`${proxyBase}/m/1.json`)).arrayBuffer());
+    const proxiedMeta = JSON.parse(proxiedMetaBytes.toString('utf8'));
+    assert.equal(proxiedMeta.image, `${publicOrigin}/a/1.png`);
+    assert.equal(proxiedMeta.external_url, `${publicOrigin}/?nug=1#nug-1`);
+    assert.equal(
+      Buffer.from(proxyCreate.assetConfig.assetMetadataHash).toString('hex'),
+      crypto.createHash('sha256').update(proxiedMetaBytes).digest('hex'),
+      'metadata hash matches the JSON served for the minted origin'
+    );
     const proxyAccount = algosdk.generateAccount();
     const preparedRes = await fetch(`${proxyBase}/api/mint/prepare`, {
       method: 'POST',
@@ -350,16 +680,12 @@ try {
     const preparedJson = await preparedRes.json();
     assert.equal(preparedRes.status, 200, JSON.stringify(preparedJson));
     const proxyToken = preparedJson.token;
+    assert.ok([1, 2, 3].includes(proxyToken), 'draws only from minted registry');
+    assert.equal(preparedJson.assetId, proxyRuntime.store.state.assets[String(proxyToken)].assetId);
     assert.equal(preparedJson.metadataUrl, `${publicOrigin}/m/${proxyToken}.json#arc3`);
     const preparedMetaBytes = Buffer.from(await (await fetch(`${proxyBase}/m/${proxyToken}.json`)).arrayBuffer());
     const preparedMeta = JSON.parse(preparedMetaBytes.toString('utf8'));
     assert.equal(preparedMeta.image, `${publicOrigin}/a/${proxyToken}.png`);
-    const proxiedTxn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(preparedJson.txn, 'base64')));
-    assert.equal(
-      Buffer.from(proxiedTxn.assetConfig.assetMetadataHash).toString('hex'),
-      crypto.createHash('sha256').update(preparedMetaBytes).digest('hex'),
-      'metadata hash matches the JSON served for the committed origin'
-    );
     await fetch(`${proxyBase}/api/mint/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -368,9 +694,9 @@ try {
   } finally {
     await new Promise((resolve) => proxyServer.close(resolve));
   }
-  pass('client public origin is used through a reverse proxy and matches the on-chain hash');
+  pass('client public origin is used through a reverse proxy and matches the on-chain metadata hash');
 
-  // 11b. online ledger: Upstash REST storage keeps real mints across restarts
+  // 10. online ledger: Upstash REST storage keeps registry and sales across restarts
   const fakeRedis = new Map();
   let redisCalls = 0;
   let failNextSet = false;
@@ -401,44 +727,73 @@ try {
   const onlineStore = await createStore(null, { remote: upstashRemote });
   assert.equal(onlineStore.remote, true);
   assert.equal(onlineStore.state.mints.real.length, 0);
+  assert.deepEqual(onlineStore.state.assets, {});
   assert.ok(fakeRedis.has('toke-pals:ledger'), 'empty ledger is created in the online store');
+
   const onlineMinter = createMinter({
     store: onlineStore,
     collection,
     network: config.network,
     algod: stubAlgod,
     demoEnabled: true,
+    treasury,
+    salePriceMicroAlgos: PRICE,
   });
-  const onlineDraw = await onlineMinter.prepare({ mode: 'real', address: minterAddress, baseUrl: PUBLIC });
-  const onlineTxn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(onlineDraw.txn, 'base64')));
-  const onlineSigned = algosdk.signTransaction(onlineTxn, minterAccount.sk).blob;
-  const onlineDone = await onlineMinter.submit({
+  onlineStore.state.assets['42'] = {
+    token: 42,
+    assetId: '987654321',
+    txId: 'online-mint-42',
+    confirmedRound: '1',
+    metadataBase: PUBLIC,
+    mintedAt: new Date().toISOString(),
+  };
+  await onlineStore.save();
+  const onlineDraw = await onlineMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
+  assert.equal(onlineDraw.token, 42, 'only the minted pal can be drawn');
+  const onlineSale = await onlineMinter.submit({
     mode: 'real',
     attemptId: onlineDraw.attemptId,
-    signedTxn: Buffer.from(onlineSigned).toString('base64'),
+    signedTxns: signFor(buyerAccount, onlineDraw.txns),
   });
-  assert.equal(onlineDone.state.minted, 1);
-  assert.equal(onlineDone.minted.token, onlineDraw.token);
+  assert.equal(onlineSale.state.minted, 1);
+  assert.equal(onlineSale.minted.token, 42);
+  assert.equal(onlineSale.minted.assetId, '987654321');
+  const savedAfterSale = JSON.parse(fakeRedis.get('toke-pals:ledger'));
+  assert.equal(savedAfterSale.version, 2);
+  assert.equal(savedAfterSale.mints.real.length, 1);
+
   // A restart opens a fresh store from the same online data.
   const restartedStore = await createStore(null, { remote: upstashRemote });
   assert.equal(restartedStore.state.mints.real.length, 1);
-  assert.equal(restartedStore.state.mints.real[0].token, onlineDraw.token);
+  assert.equal(restartedStore.state.mints.real[0].token, 42);
   assert.equal(restartedStore.state.mints.real[0].assetId, '987654321');
+  assert.equal(restartedStore.state.assets['42'].assetId, '987654321');
   assert.equal(Object.keys(restartedStore.state.attempts).length, 0, 'no stale attempts after restart');
+  restartedStore.state.assets['43'] = {
+    token: 43,
+    assetId: '987654322',
+    txId: 'online-mint-43',
+    confirmedRound: '1',
+    metadataBase: PUBLIC,
+    mintedAt: new Date().toISOString(),
+  };
+  await restartedStore.save();
   const restartedMinter = createMinter({
     store: restartedStore,
     collection,
     network: config.network,
     algod: stubAlgod,
     demoEnabled: true,
+    treasury,
+    salePriceMicroAlgos: PRICE,
   });
   const afterRestart = await restartedMinter.getState('real');
   assert.equal(afterRestart.minted, 1);
   assert.equal(afterRestart.remaining, 419);
-  const retryDraw = await restartedMinter.prepare({ mode: 'real', address: minterAddress, baseUrl: PUBLIC });
-  assert.notEqual(retryDraw.token, onlineDraw.token, 'restart keeps the minted token out of the draw');
+  const retryDraw = await restartedMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
+  assert.equal(retryDraw.token, 43, 'restart keeps the sold pal out of the draw');
   assert.equal((await restartedMinter.cancel({ mode: 'real', attemptId: retryDraw.attemptId })).cancelled, true);
-  // One failed online write is retried and the mint still completes.
+  // One failed online write is retried and the demo adoption still completes.
   failNextSet = true;
   const callsBefore = redisCalls;
   const retryDemo = await restartedMinter.prepare({ mode: 'demo', baseUrl: PUBLIC });
@@ -447,9 +802,9 @@ try {
   assert.ok(redisCalls >= callsBefore + 3, 'a failed online save is retried');
   const lastSaved = JSON.parse(fakeRedis.get('toke-pals:ledger'));
   assert.equal(lastSaved.mints.demo.length, 1, 'final state reached the online store');
-  pass('online ledger (Upstash REST) saves each mint, retries failed saves, and survives a restart');
+  pass('online ledger (Upstash REST) stores the mint registry and sales, retries failed saves, survives a restart');
 
-  // 12. metadata URL length guard
+  // 11. metadata URL length guard
   let threw = false;
   try {
     collection.metadataForMint(1, 'https://' + 'a'.repeat(90) + '.example.com');
@@ -459,7 +814,7 @@ try {
   assert.ok(threw, 'long metadata URL rejected');
   pass('metadata URL over 96 bytes is rejected with a clear error');
 
-  // 13. NFT holdings: on-chain asset ids map to Toke Pal token ids
+  // 12. NFT holdings: on-chain asset ids map to Toke Pal token ids
   const mappedTokens = tokensFromAssetHoldings(
     [
       { token: 3, assetId: '333' },
@@ -470,13 +825,13 @@ try {
     ['222', 333, '999']
   );
   assert.deepEqual(mappedTokens, [2, 3], 'held asset ids map to token ids, ignoring unknown or missing ones');
-  const emptyHoldings = await call('GET', `/api/holdings/${address}`);
+  const emptyHoldings = await call('GET', `/api/holdings/${buyer}`);
   assert.equal(emptyHoldings.status, 200, JSON.stringify(emptyHoldings.json));
   assert.deepEqual(emptyHoldings.json.tokenIds, []);
   assert.equal((await call('GET', '/api/holdings/not-an-address')).status, 400);
   pass('holdings endpoint maps wallet assets to owned cards and rejects bad addresses');
 
-  // 14. every pal has a unique Signature Move, and move mods change physics
+  // 13. every pal has a unique Signature Move, and move mods change physics
   const moveNames = PAL_SLUGS.map((slug) => signatureMoveFor(slug)?.name);
   assert.equal(Object.keys(SIGNATURE_MOVES).length, PAL_SLUGS.length, 'all ten pals have a move');
   assert.equal(new Set(moveNames).size, PAL_SLUGS.length, 'move names are unique');

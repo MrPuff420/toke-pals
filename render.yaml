@@ -12,6 +12,10 @@ services:
         value: "true"
       - key: PUBLIC_BASE_URL
         value: https://mint.tokelandia.xyz
+      - key: SALE_PRICE_MICRO_ALGOS
+        value: "5000000"
+      - key: TREASURY_MNEMONIC
+        sync: false
       - key: UPSTASH_REDIS_REST_URL
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN

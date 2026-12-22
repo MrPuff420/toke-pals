@@ -29,6 +29,16 @@ function cleanUrl(value) {
   return String(value).trim().replace(/\/+$/, '');
 }
 
+/** Price of one pal in microAlgos. Default is 5 ALGO. */
+function parsePrice(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return 5_000_000;
+  const price = Number(value);
+  if (!Number.isInteger(price) || price <= 0) {
+    throw new Error(`SALE_PRICE_MICRO_ALGOS must be a positive whole number of microAlgos (got "${value}").`);
+  }
+  return price;
+}
+
 export function loadConfig(env = process.env) {
   const networkKey = String(env.ALGORAND_NETWORK || 'testnet').trim().toLowerCase();
   const base = NETWORKS[networkKey];
@@ -69,6 +79,8 @@ export function loadConfig(env = process.env) {
     },
     publicBaseUrl: cleanUrl(env.PUBLIC_BASE_URL),
     demoEnabled: String(env.DEMO_ENABLED ?? 'true').trim().toLowerCase() !== 'false',
+    treasuryMnemonic: String(env.TREASURY_MNEMONIC || '').trim(),
+    salePriceMicroAlgos: parsePrice(env.SALE_PRICE_MICRO_ALGOS),
     upstash: {
       url: cleanUrl(env.UPSTASH_REDIS_REST_URL),
       token: String(env.UPSTASH_REDIS_REST_TOKEN || '').trim(),

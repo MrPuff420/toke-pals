@@ -2,14 +2,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
-import { createAlgod, getAccountAssets, getAccountSummary, isValidAddress, friendlyNodeError } from './algorand.js';
+import {
+  accountFromMnemonic,
+  createAlgod,
+  getAccountAssets,
+  getAccountSummary,
+  isValidAddress,
+  friendlyNodeError,
+} from './algorand.js';
 import { Collection, TOTAL_SUPPLY } from './collection.js';
 import { loadConfig, ROOT } from './config.js';
 import { AppError, errorPayload } from './errors.js';
 import { createMinter } from './mint.js';
 import { createStore, createUpstashRemote } from './store.js';
 
-const REAL_MINT_COST_MICRO = 101000; // 0.1 ALGO min-balance lock + 0.001 ALGO fee
+// A buyer pays the price, locks 0.1 ALGO as the NFT min balance, and pays
+// 0.002 ALGO in network fees for the payment and the opt-in.
+const BUYER_OPT_IN_LOCK_MICRO = 100000;
+const BUYER_FEES_MICRO = 2000;
 
 /** Accept only a bare http(s) origin, for example https://nugz.example.com. */
 function normalizeOrigin(value) {
@@ -84,6 +94,7 @@ export function createApp({ config, collection, minter, algod }) {
       const hinted = normalizeOrigin(String(req.query.base || ''));
       if (hinted) learnedBaseUrl = hinted;
     }
+    const sale = minter.saleInfo();
     res.json({
       network: {
         key: config.network.key,
@@ -93,8 +104,11 @@ export function createApp({ config, collection, minter, algod }) {
         faucetUrl: config.network.faucetUrl,
       },
       total: collection.total,
-      mintCostMicroAlgos: String(REAL_MINT_COST_MICRO),
-      requiredSpendableMicroAlgos: String(REAL_MINT_COST_MICRO),
+      mintCostMicroAlgos: String(sale.priceMicroAlgos),
+      requiredSpendableMicroAlgos: String(
+        sale.priceMicroAlgos + BUYER_OPT_IN_LOCK_MICRO + BUYER_FEES_MICRO
+      ),
+      sale,
       demoEnabled: config.demoEnabled,
       publicBaseUrl: config.publicBaseUrl || null,
       metadataBase: config.publicBaseUrl || learnedBaseUrl || null,
@@ -136,7 +150,7 @@ export function createApp({ config, collection, minter, algod }) {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
     const mode = body.mode === 'demo' ? 'demo' : 'real';
-    res.json(await minter.submit({ mode, attemptId: body.attemptId, signedTxn: body.signedTxn }));
+    res.json(await minter.submit({ mode, attemptId: body.attemptId, signedTxns: body.signedTxns, signedTxn: body.signedTxn }));
   });
 
   app.post('/api/mint/cancel', async (req, res) => {
@@ -280,15 +294,18 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
   }
   const remote = url && token ? createUpstashRemote({ url, token, key }) : null;
   const store = await createStore(config.dataFile, { remote });
+  const treasury = accountFromMnemonic(config.treasuryMnemonic);
   const minter = createMinter({
     store,
     collection,
     network: config.network,
     algod,
     demoEnabled: config.demoEnabled,
+    treasury,
+    salePriceMicroAlgos: config.salePriceMicroAlgos,
   });
   const app = createApp({ config, collection, minter, algod });
-  return { config, collection, algod, store, minter, app };
+  return { config, collection, algod, store, minter, app, treasury };
 }
 
 function loadDotEnvIfPresent() {
@@ -302,10 +319,14 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv
 if (isMain) {
   loadDotEnvIfPresent();
   const runtime = await buildRuntime();
-  const { config, app, store } = runtime;
+  const { config, app, store, minter, treasury, collection } = runtime;
   app.listen(config.port, '0.0.0.0', () => {
     console.log(`Toke Pals minter running at http://localhost:${config.port}`);
     console.log(`Network: ${config.network.label} (${config.network.algodServer})`);
+    const sale = minter.saleInfo();
+    console.log(
+      `Treasury: ${treasury ? treasury.address : 'not set'} | Price: ${sale.priceMicroAlgos / 1e6} ALGO | Minted: ${sale.mintedCount}/${collection.total}`
+    );
     console.log(
       `Demo mode: ${config.demoEnabled ? 'on' : 'off'} | Ledger: ${store.remote ? 'online (Upstash)' : config.dataFile}`
     );
