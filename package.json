@@ -6,6 +6,7 @@
   "description": "Toke Pals — 420 one-of-one sticker stoner pals on Algorand, with stats, moves, holo finishes and a one-at-a-time minter.",
   "scripts": {
     "generate": "python3 scripts/generate_collection.py",
+    "metadata": "node scripts/build_static_metadata.js",
     "build": "vite build",
     "start": "node server/index.js",
     "dev": "npm run build && node server/index.js",

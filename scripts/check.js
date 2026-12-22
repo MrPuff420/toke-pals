@@ -108,7 +108,7 @@ try {
   const digests = new Set();
   for (const token of collectionData.tokens) {
     triples.add(`${token.pal}|${token.strain}|${token.hangout}`);
-    const file = path.join(collection.artDir, `${String(token.id).padStart(3, '0')}.png`);
+    const file = path.join(collection.artDir, `${token.id}.png`);
     const bytes = fs.readFileSync(file);
     assert.equal(bytes.readUInt32BE(16), 1024, `token ${token.id} width`);
     assert.equal(bytes.readUInt32BE(20), 1024, `token ${token.id} height`);
@@ -159,7 +159,7 @@ try {
   assert.deepEqual(Object.keys(meta.properties.stats).sort(), ['chill', 'giggles', 'munchies', 'zoomies']);
   assert.ok(meta.properties.move.length > 0, 'move name');
   assert.equal(meta.external_url, `${PUBLIC}/?nug=1#nug-1`);
-  const artBytes = fs.readFileSync(path.join(collection.artDir, '001.png'));
+  const artBytes = fs.readFileSync(path.join(collection.artDir, '1.png'));
   assert.equal(meta.image_integrity, 'sha256-' + crypto.createHash('sha256').update(artBytes).digest('base64'));
   assert.equal((await call('GET', '/m/421.json')).status, 404);
   assert.equal((await call('GET', '/a/0.png')).status, 404);

@@ -23,7 +23,7 @@ sys.path.insert(0, SCRIPTS)
 import sticker_art as sa  # noqa: E402
 from pals_data import HABITATS, PALS, STRAINS, VIBES  # noqa: E402
 
-OUT_DIR = os.path.join(ROOT, "public", "collection")
+OUT_DIR = os.path.join(ROOT, "docs", "a")
 DATA_FILE = os.path.join(ROOT, "collection", "collection.json")
 TOTAL = 420
 NAME = "Toke Pals"
@@ -127,7 +127,7 @@ def main():
             "stats": stats,
             "description": description,
             "image": f"/a/{token_id}.png",
-            "imageFile": f"{token_id:03d}.png",
+            "imageFile": f"{token_id}.png",
             "imageIntegrity": "sha256-" + base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii"),
             "imageSha256": digest,
             "backgroundArc3": hang_hex.lstrip("#").upper(),

@@ -245,7 +245,7 @@ export function createApp({ config, collection, minter, algod, seeds }) {
     if (!id || id > collection.total || !collection.getToken(id)) {
       throw new AppError(404, 'Piece not found.', 'NOT_FOUND');
     }
-    const file = path.join(collection.artDir, `${String(id).padStart(3, '0')}.png`);
+    const file = path.join(collection.artDir, `${id}.png`);
     if (!fs.existsSync(file)) {
       throw new AppError(404, 'Art file not found. Run: npm run generate', 'ART_MISSING');
     }

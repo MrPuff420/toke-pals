@@ -7,7 +7,7 @@ import sys
 from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ART = os.path.join(ROOT, "public", "collection")
+ART = os.path.join(ROOT, "docs", "a")
 OUT = os.path.join(ROOT, "screenshots")
 DATA = json.load(open(os.path.join(ROOT, "collection", "collection.json")))
 TOKENS = DATA["tokens"]
@@ -17,7 +17,7 @@ def sheet(ids, cols, cell, path, bg=(27, 18, 60)):
     rows = (len(ids) + cols - 1) // cols
     img = Image.new("RGB", (cols * cell, rows * cell), bg)
     for i, tid in enumerate(ids):
-        tile = Image.open(os.path.join(ART, f"{tid:03d}.png")).convert("RGB").resize((cell, cell), Image.LANCZOS)
+        tile = Image.open(os.path.join(ART, f"{tid}.png")).convert("RGB").resize((cell, cell), Image.LANCZOS)
         img.paste(tile, ((i % cols) * cell, (i // cols) * cell))
     img.save(path)
     print("wrote", os.path.relpath(path, ROOT), img.size)

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_FILE = path.join(ROOT, 'collection', 'collection.json');
 
-export const ART_DIR = path.join(ROOT, 'public', 'collection');
+export const ART_DIR = path.join(ROOT, 'docs', 'a');
 export const TOTAL_SUPPLY = 420;
 export const ASSET_URL_MAX_BYTES = 96;
 
