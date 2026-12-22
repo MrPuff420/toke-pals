@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Toke Pals — 420 one-of-one pals on Algorand TestNet.">
+  <title>Toke Pals</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=DM+Mono:wght@400;500&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #1b123c;
+      --bg-deep: #120b2c;
+      --panel: #2a1b58;
+      --cream: #fff6e3;
+      --ink: #1e122e;
+      --pink: #ff5fa2;
+      --lime: #c6f25a;
+      --cyan: #63dcff;
+      --yellow: #ffd35c;
+      --lav: #d9cff2;
+      --muted: #bfb2e6;
+      --font-pixel: 'Silkscreen', 'Courier New', monospace;
+      --font-body: 'Bricolage Grotesque', system-ui, -apple-system, sans-serif;
+      --font-mono: 'DM Mono', ui-monospace, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 12% 8%, rgba(255, 95, 162, 0.2), transparent 34rem),
+        radial-gradient(circle at 88% 24%, rgba(99, 220, 255, 0.16), transparent 30rem),
+        linear-gradient(180deg, var(--bg), var(--bg-deep));
+      color: var(--cream);
+      font-family: var(--font-body);
+    }
+
+    .wrap {
+      width: min(1120px, calc(100% - 32px));
+      margin: 0 auto;
+    }
+
+    .top {
+      padding: 40px 0 20px;
+    }
+
+    .kicker {
+      margin: 0 0 8px;
+      color: var(--lime);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0;
+      color: var(--yellow);
+      font-family: var(--font-pixel);
+      font-size: clamp(2rem, 6vw, 3.8rem);
+      letter-spacing: 0.02em;
+      line-height: 1;
+      text-shadow: 4px 4px 0 var(--ink), 0 0 32px rgba(255, 211, 92, 0.2);
+    }
+
+    .pal-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: clamp(20px, 4vw, 44px);
+      align-items: start;
+      padding: clamp(16px, 2.5vw, 28px);
+      border: 3px solid var(--ink);
+      border-radius: 28px;
+      background: rgba(42, 27, 88, 0.9);
+      box-shadow: 0 14px 0 rgba(15, 9, 34, 0.65);
+    }
+
+    .art-frame {
+      padding: clamp(12px, 2vw, 22px);
+      border: 3px solid var(--ink);
+      border-radius: 22px;
+      background: var(--panel);
+      transition: background-color 0.25s ease;
+    }
+
+    .art-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 1 / 1;
+      border: 3px solid var(--ink);
+      border-radius: 14px;
+      background: var(--bg-deep);
+    }
+
+    .info {
+      min-width: 0;
+      padding: 4px 0;
+    }
+
+    .eyebrow {
+      margin: 0 0 6px;
+      color: var(--pink);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      color: var(--cream);
+      font-family: var(--font-pixel);
+      font-size: clamp(1.35rem, 3vw, 2rem);
+      line-height: 1.25;
+    }
+
+    .description {
+      margin: 0 0 18px;
+      color: var(--lav);
+      font-size: 1rem;
+      line-height: 1.6;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border: 2px solid rgba(255, 246, 227, 0.2);
+      border-radius: 999px;
+      background: rgba(18, 11, 44, 0.55);
+      color: var(--cream);
+      font-size: 0.86rem;
+    }
+
+    .chip span:first-child {
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin: 0 0 20px;
+    }
+
+    .stat {
+      padding: 10px 12px;
+      border: 2px solid rgba(255, 246, 227, 0.16);
+      border-radius: 12px;
+      background: rgba(18, 11, 44, 0.45);
+    }
+
+    .stat-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    .stat-head span { color: var(--muted); }
+    .stat-head strong { color: var(--lime); font-size: 0.92rem; }
+
+    .bar {
+      height: 6px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: rgba(255, 246, 227, 0.12);
+    }
+
+    .bar i {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--pink), var(--yellow));
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    button,
+    .jump input {
+      font: inherit;
+    }
+
+    button {
+      padding: 10px 14px;
+      border: 2px solid var(--ink);
+      border-radius: 12px;
+      background: var(--cream);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      box-shadow: 0 4px 0 var(--ink);
+    }
+
+    button:hover { background: var(--yellow); }
+    button:active { transform: translateY(2px); box-shadow: 0 2px 0 var(--ink); }
+    button:focus-visible,
+    input:focus-visible {
+      outline: 3px solid var(--cyan);
+      outline-offset: 2px;
+    }
+
+    .jump {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+    }
+
+    .jump input {
+      width: 72px;
+      padding: 8px 6px;
+      border: 2px solid rgba(255, 246, 227, 0.28);
+      border-radius: 10px;
+      background: var(--bg-deep);
+      color: var(--cream);
+      text-align: center;
+    }
+
+    .error {
+      margin: 14px 0 0;
+      color: #ffb1c8;
+      font-size: 0.9rem;
+    }
+
+    .foot {
+      padding: 26px 0 40px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+    }
+
+    @media (max-width: 760px) {
+      .pal-card { grid-template-columns: 1fr; }
+      .top { padding-top: 28px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <p class="kicker">420 one-of-one pals on Algorand TestNet</p>
+      <h1>Toke Pals</h1>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="pal-card" id="nug" aria-live="polite">
+      <div class="art-frame" id="artFrame">
+        <img id="art" width="1024" height="1024" alt="">
+      </div>
+      <div class="info">
+        <p class="eyebrow" id="edition">Loading Toke Pal…</p>
+        <h2 id="name">Toke Pals</h2>
+        <p class="description" id="description"></p>
+        <div class="chips" id="traits"></div>
+        <dl class="stats" id="stats"></dl>
+        <div class="controls">
+          <button type="button" id="prev" aria-label="Show previous pal">← Previous</button>
+          <label class="jump">Pal
+            <input type="number" id="jump" min="1" max="420" value="1" inputmode="numeric" aria-label="Pal number">
+          </label>
+          <button type="button" id="go">Go</button>
+          <button type="button" id="next" aria-label="Show next pal">Next →</button>
+        </div>
+        <p class="error" id="error" hidden></p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap foot">Toke Pals · Algorand TestNet</footer>
+
+  <script>
+    (() => {
+      const TOTAL = 420;
+      const $ = (id) => document.getElementById(id);
+      const art = $('art');
+      const artFrame = $('artFrame');
+      const edition = $('edition');
+      const nameEl = $('name');
+      const description = $('description');
+      const traits = $('traits');
+      const stats = $('stats');
+      const jump = $('jump');
+      const errorEl = $('error');
+      const card = $('nug');
+      let active = 1;
+      let requestId = 0;
+
+      function clamp(value) {
+        const n = Number.parseInt(value, 10);
+        if (!Number.isFinite(n)) return 1;
+        return Math.min(TOTAL, Math.max(1, n));
+      }
+
+      function idFromLocation() {
+        const query = new URLSearchParams(location.search).get('nug');
+        const hash = (location.hash.match(/^#nug-(\d+)$/) || [])[1];
+        return clamp(query || hash || 1);
+      }
+
+      function showError(message) {
+        errorEl.textContent = message;
+        errorEl.hidden = false;
+        edition.textContent = 'Toke Pal';
+        nameEl.textContent = 'Could not load this pal';
+        description.textContent = '';
+        traits.replaceChildren();
+        stats.replaceChildren();
+      }
+
+      async function load(id) {
+        active = clamp(id);
+        const ticket = ++requestId;
+        jump.value = String(active);
+        card.id = 'nug-' + active;
+        document.title = 'Toke Pal #' + String(active).padStart(3, '0') + ' · Toke Pals';
+        errorEl.hidden = true;
+
+        art.src = 'a/' + active + '.png';
+        art.alt = 'Toke Pal #' + String(active).padStart(3, '0');
+
+        try {
+          const response = await fetch('m/' + active + '.json');
+          if (!response.ok) throw new Error('Metadata returned ' + response.status);
+          const data = await response.json();
+          if (ticket !== requestId) return;
+
+          document.title = data.name + ' · Toke Pals';
+          art.alt = data.name;
+          edition.textContent = 'Pal #' + String(active).padStart(3, '0') + ' of ' + TOTAL;
+          nameEl.textContent = data.name;
+          description.textContent = data.description || '';
+
+          const colour = String(data.background_color || '').replace(/^#/, '');
+          artFrame.style.backgroundColor = /^[0-9a-f]{6}$/i.test(colour) ? '#' + colour : '';
+
+          traits.replaceChildren();
+          for (const item of data.properties?.attributes || []) {
+            const chip = document.createElement('div');
+            chip.className = 'chip';
+            const label = document.createElement('span');
+            label.textContent = item.trait_type;
+            const value = document.createElement('span');
+            value.textContent = item.value;
+            chip.append(label, value);
+            traits.append(chip);
+          }
+
+          stats.replaceChildren();
+          for (const [key, value] of Object.entries(data.properties?.stats || {})) {
+            const stat = document.createElement('div');
+            stat.className = 'stat';
+            const head = document.createElement('div');
+            head.className = 'stat-head';
+            const label = document.createElement('span');
+            label.textContent = key;
+            const number = document.createElement('strong');
+            number.textContent = String(value);
+            head.append(label, number);
+            const bar = document.createElement('div');
+            bar.className = 'bar';
+            const fill = document.createElement('i');
+            fill.style.width = Math.min(100, Math.max(0, Number(value) || 0) * 10) + '%';
+            bar.append(fill);
+            stat.append(head, bar);
+            stats.append(stat);
+          }
+        } catch (error) {
+          if (ticket !== requestId) return;
+          showError('Could not load pal #' + active + '. ' + (error?.message || 'Try again.'));
+        }
+      }
+
+      function go(id, push = true) {
+        const next = clamp(id);
+        if (push) history.pushState({ nug: next }, '', '?nug=' + next + '#nug-' + next);
+        load(next);
+      }
+
+      $('prev').addEventListener('click', () => go(active === 1 ? TOTAL : active - 1));
+      $('next').addEventListener('click', () => go(active === TOTAL ? 1 : active + 1));
+      $('go').addEventListener('click', () => go(jump.value));
+      jump.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') go(jump.value);
+      });
+      window.addEventListener('popstate', () => go(idFromLocation(), false));
+
+      go(idFromLocation(), false);
+    })();
+  </script>
+</body>
+</html>
