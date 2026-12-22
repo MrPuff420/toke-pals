@@ -1,0 +1,1964 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PeraWalletConnect } from '@perawallet/connect';
+import algosdk from 'algosdk';
+import StickerFlick from './StickerFlick.jsx';
+import StickerBook from './StickerBook.jsx';
+import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
+import { bonusPctForLevel, levelForXp, readMastery, writeMastery } from './mastery.js';
+import { spotlightIdForDate } from './spotlight.js';
+import './styles.css';
+
+const PAGE_SIZE = 24;
+const HUB_TABS = [
+  { key: 'game', label: 'Game', hint: 'Sticker Flick · play your cards' },
+  { key: 'book', label: 'Book', hint: 'Sticker Book · 420 slots' },
+  { key: 'paldex', label: 'Pal-dex', hint: 'Meet all 420 pals' },
+  { key: 'powers', label: 'Perks', hint: 'What your NFT does' },
+];
+const HUB_KEYS = HUB_TABS.map((item) => item.key);
+
+function tabFromHash() {
+  try {
+    const key = window.location.hash.replace(/^#/, '');
+    return HUB_KEYS.includes(key) ? key : 'game';
+  } catch {
+    return 'game';
+  }
+}
+
+const pad = (n) => String(n).padStart(3, '0');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function shortAddress(address, head = 5, tail = 4) {
+  if (!address) return '';
+  return `${address.slice(0, head)}…${address.slice(-tail)}`;
+}
+
+function formatAlgo(micro) {
+  if (micro === null || micro === undefined) return '—';
+  const value = Number(micro) / 1_000_000;
+  return value.toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
+
+function formatDate(iso) {
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function readStoredMode() {
+  try {
+    return localStorage.getItem('nug-mode') === 'demo' ? 'demo' : 'real';
+  } catch {
+    return 'real';
+  }
+}
+
+async function api(path, options = {}) {
+  const init = { ...options, headers: { ...(options.headers || {}) } };
+  if (init.body !== undefined) init.headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, init);
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    const info = payload?.error || {};
+    const error = new Error(info.message || `Request failed (${response.status}).`);
+    error.code = info.code || 'REQUEST_FAILED';
+    error.status = response.status;
+    error.extra = info;
+    throw error;
+  }
+  return payload;
+}
+
+function errorText(err) {
+  const type = `${err?.data?.type || ''} ${err?.type || ''}`;
+  if (/NETWORK/.test(type)) {
+    return 'Your wallet is on a different Algorand network. Switch it to match this site and try again.';
+  }
+  if (/SESSION|CONNECT/.test(type)) {
+    return 'The wallet session ended. Reconnect your wallet and try again.';
+  }
+  return err?.message || 'The wallet could not complete the request.';
+}
+
+function isCancellation(err) {
+  const text = `${err?.data?.type || ''} ${err?.type || ''} ${err?.message || ''}`.toLowerCase();
+  return /cancel|reject|declin|denied|modal_closed|closed by|user closed/.test(text);
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Pera Wallet connection and single-transaction signing. */
+function usePeraWallet(chainId) {
+  const [address, setAddress] = useState(null);
+  const [connecting, setConnecting] = useState(false);
+  const peraRef = useRef(null);
+
+  useEffect(() => {
+    if (!chainId || typeof window === 'undefined') return undefined;
+    let disposed = false;
+    let pera;
+    try {
+      pera = new PeraWalletConnect({ chainId, shouldShowSignTxnToast: false });
+    } catch {
+      return undefined;
+    }
+    peraRef.current = pera;
+    const unsubscribe = pera.on('disconnect', () => {
+      if (!disposed) setAddress(null);
+    });
+    pera
+      .reconnectSession()
+      .then((accounts) => {
+        if (!disposed && accounts?.length) setAddress(accounts[0]);
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      try {
+        unsubscribe?.();
+      } catch {
+        /* ignore */
+      }
+      if (peraRef.current === pera) peraRef.current = null;
+      try {
+        pera.dispose();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [chainId]);
+
+  const connect = useCallback(async () => {
+    const pera = peraRef.current;
+    if (!pera) throw new Error('Wallet is not ready yet. Try again in a moment.');
+    setConnecting(true);
+    try {
+      const accounts = await pera.connect();
+      if (!accounts?.length) throw new Error('No account was shared by the wallet.');
+      setAddress(accounts[0]);
+      return accounts[0];
+    } catch (err) {
+      if (isCancellation(err)) return null;
+      throw new Error(errorText(err));
+    } finally {
+      setConnecting(false);
+    }
+  }, []);
+
+  const disconnect = useCallback(async () => {
+    const pera = peraRef.current;
+    setAddress(null);
+    if (pera) {
+      try {
+        await pera.disconnect();
+      } catch {
+        /* session may already be gone */
+      }
+    }
+  }, []);
+
+  const sign = useCallback(async (unsignedBase64, signer) => {
+    const pera = peraRef.current;
+    if (!pera) throw new Error('Wallet is not connected.');
+    const txn = algosdk.decodeUnsignedTransaction(base64ToBytes(unsignedBase64));
+    const signed = await pera.signTransaction(
+      [[{ txn, signers: [signer], message: 'Adopt your Pocket Pal NFT' }]],
+      signer
+    );
+    if (!signed?.length) throw new Error('The wallet did not return a signed transaction.');
+    return bytesToBase64(signed[0]);
+  }, []);
+
+  return { address, connecting, connect, disconnect, sign };
+}
+
+/** Budling sticker face: the brand mark. */
+function Mascot({ size = 32 }) {
+  return (
+    <img
+      className="mascot-img"
+      src="/pal-face.png"
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      draggable="false"
+    />
+  );
+}
+
+function ArrowIcon({ size = 14 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M4 12L12 4M12 4H6M12 4V10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function Spinner() {
+  return <span className="spinner" aria-hidden="true" />;
+}
+
+function Header({ config, mode, address, connecting, balance, tab, onSelectTab, onConnect, onDisconnect }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onDocClick = (event) => {
+      if (menuRef.current && !menuRef.current.contains(event.target)) setMenuOpen(false);
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
+  const handleConnect = async () => {
+    try {
+      await onConnect();
+    } catch {
+      /* the parent shows the error toast */
+    }
+  };
+
+  const copyAddress = async () => {
+    try {
+      await navigator.clipboard.writeText(address);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <header className="topbar">
+      <div className="topbar-inner">
+        <a className="brand" href="#top" aria-label="Toke Pals, back to top">
+          <span className="brand-badge">
+            <Mascot size={34} />
+          </span>
+          <span className="brand-copy">
+            <span className="brand-name">Toke Pals</span>
+            <span className="brand-sub">420 pals on Algorand</span>
+          </span>
+        </a>
+
+        <nav className="nav" aria-label="Main navigation">
+          <a href="#mint">Play</a>
+          {[
+            ['game', 'Game'],
+            ['book', 'Book'],
+            ['paldex', 'Pal-dex'],
+            ['powers', 'Perks'],
+          ].map(([key, label]) => (
+            <a
+              key={key}
+              href={`#${key}`}
+              className={tab === key ? 'is-current' : ''}
+              aria-current={tab === key ? 'true' : undefined}
+              onClick={(event) => {
+                event.preventDefault();
+                onSelectTab?.(key);
+              }}
+            >
+              {label}
+            </a>
+          ))}
+          <a href="#how">Rules</a>
+        </nav>
+
+        <div className="top-actions">
+          {mode === 'demo' ? (
+            <span className="chip chip-demo"><span className="dot" /> Demo</span>
+          ) : (
+            <span className="chip chip-net" title={`Connected to Algorand ${config.network.label}`}>
+              <span className="dot" /> {config.network.label}
+            </span>
+          )}
+
+          {address ? (
+            <div className="wallet-wrap" ref={menuRef}>
+              <button
+                type="button"
+                className="btn btn-ink btn-sm"
+                onClick={() => setMenuOpen((open) => !open)}
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+              >
+                <span className="wallet-avatar" aria-hidden="true" />
+                <span>{shortAddress(address)}</span>
+              </button>
+              {menuOpen && (
+                <div className="wallet-menu" role="menu">
+                  <span className="label">Connected wallet</span>
+                  <span className="wallet-full">{address}</span>
+                  <div className="wallet-menu-row">
+                    <span>
+                      {balance.loading && !balance.data
+                        ? 'Checking balance…'
+                        : balance.data
+                          ? `${formatAlgo(balance.data.spendableMicroAlgos)} ALGO spendable`
+                          : 'Balance unavailable'}
+                    </span>
+                    <button type="button" className="text-btn" onClick={copyAddress}>
+                      {copied ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ink btn-sm btn-block"
+                    role="menuitem"
+                    onClick={async () => {
+                      setMenuOpen(false);
+                      await onDisconnect();
+                    }}
+                  >
+                    Disconnect
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button type="button" className="btn btn-lime btn-sm" onClick={handleConnect} disabled={connecting}>
+              {connecting ? 'Connecting…' : 'Connect wallet'}
+            </button>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function DemoBar({ state, mintBusy, onReset, onExit }) {
+  return (
+    <div className="demo-bar" role="status">
+      <div className="demo-bar-inner">
+        <p><strong>Demo mode.</strong> Pals are saved on this server only. No wallet, no ALGO, no chain.</p>
+        <div className="demo-bar-actions">
+          <button type="button" className="text-btn" onClick={onReset} disabled={mintBusy || !state?.minted}>
+            Reset demo
+          </button>
+          <button type="button" className="btn btn-sm btn-ink" onClick={onExit} disabled={mintBusy}>
+            Exit demo
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Marquee({ items }) {
+  return (
+    <div className="marquee" aria-hidden="true">
+      <div className="marquee-track">
+        {[0, 1].map((copy) => (
+          <span className="marquee-set" key={copy}>
+            {items.map((item) => (
+              <span className="marquee-item" key={item}>{item}<b>★</b></span>
+            ))}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const REACTIONS = {
+  poke: { fx: ['✦', '★', '✦'], lines: ['hehe!', 'boop!', 'eeks!', 'that tickles!'] },
+  treat: { fx: ['●', '▲', '●'], lines: ['nom nom!', 'yum!', 'more please!', 'snack time!'] },
+  pet: { fx: ['♥', '♥', '♥'], lines: ['purr…', 'so cozy!', 'best day!', 'love you!'] },
+};
+const HELLOS = ['draw me?', 'pick me?', 'got any snacks?', 'good vibes only', 'press the big button'];
+
+function PalPod({
+  config,
+  mode,
+  state,
+  token,
+  mint,
+  lastMinted,
+  address,
+  connecting,
+  balance,
+  balanceLoading,
+  insufficient,
+  checkingWallet,
+  urlTooLong,
+  assetUrlBytes,
+  maxUrlBytes,
+  onMint,
+  onConnect,
+  onRefreshBalance,
+  onTryDemo,
+}) {
+  const [reaction, setReaction] = useState(null);
+  const [bubble, setBubble] = useState(null);
+  const [counter, setCounter] = useState(0);
+  const timerRef = useRef(null);
+
+  const loaded = Boolean(state);
+  const soldOut = Boolean(state?.soldOut);
+  const minted = state?.minted ?? 0;
+  const total = state?.total ?? config.total;
+  const remaining = state?.remaining ?? total;
+  const percent = total ? (minted / total) * 100 : 0;
+  const percentLabel = minted === 0 ? '0' : percent >= 100 ? '100' : percent.toFixed(1);
+  const busy = mint.step !== 'idle';
+  const inProgress = Boolean(state?.inProgress) && !busy;
+  const demo = mode === 'demo';
+  const requiredAlgo = Number(config.requiredSpendableMicroAlgos) / 1_000_000;
+
+  useEffect(() => {
+    setReaction(null);
+    setBubble(null);
+  }, [token?.id]);
+
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  const poke = (type) => {
+    if (!token) return;
+    const info = REACTIONS[type];
+    const n = counter + 1;
+    setCounter(n);
+    setReaction({ type, key: `${type}-${n}`, fx: info.fx });
+    setBubble(info.lines[(token.id + n) % info.lines.length]);
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setReaction(null);
+      setBubble(null);
+    }, 1500);
+  };
+
+  const drawn = mint.prepared?.token || null;
+
+  let label;
+  if (!loaded) label = 'Loading…';
+  else if (busy) {
+    if (mint.step === 'preparing') label = 'Drawing a pal…';
+    else if (mint.step === 'signing') label = 'Approve in your wallet…';
+    else if (demo) label = 'Tucking it in…';
+    else label = 'Confirming on-chain…';
+  } else if (soldOut) label = 'All 420 adopted';
+  else if (inProgress) label = 'Mint in progress…';
+  else if (demo) label = 'Adopt a random pal · demo';
+  else if (urlTooLong) label = 'Real mint needs a shorter URL';
+  else if (!address) label = connecting ? 'Connecting…' : 'Connect wallet to adopt';
+  else if (checkingWallet) label = 'Checking wallet…';
+  else if (insufficient) label = 'Not enough ALGO';
+  else label = `Adopt a random pal · ${Number(config.mintCostMicroAlgos) / 1_000_000} ALGO`;
+
+  const disabled =
+    !loaded ||
+    busy ||
+    soldOut ||
+    inProgress ||
+    (demo ? false : urlTooLong || connecting || checkingWallet || (Boolean(address) && insufficient));
+
+  let helper = null;
+  if (!demo && !soldOut) {
+    if (urlTooLong) {
+      helper = (
+        <div className="pod-helper pod-helper-warn">
+          <span>
+            One approval = one pal. 0.1 ALGO stays locked in it. 0.001 ALGO network fee.
+          </span>
+          {config.demoEnabled && (
+            <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
+              Try demo mode without a wallet →
+            </button>
+          )}
+        </div>
+      );
+    } else if (!address) {
+      helper = (
+        <div className="pod-helper">
+          <span>You need Pera Wallet and {requiredAlgo} ALGO spendable to adopt. The 0.1 ALGO stays locked in your pal.</span>
+          {config.demoEnabled && (
+            <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
+              Try demo mode without a wallet →
+            </button>
+          )}
+        </div>
+      );
+    } else {
+      helper = (
+        <div className="pod-helper">
+          <div className="balance-line">
+            <span className={`dot ${insufficient ? 'dot-warn' : 'dot-ok'}`} />
+            <span>
+              {balanceLoading && !balance.data
+                ? 'Checking wallet balance…'
+                : balance.data
+                  ? `${formatAlgo(balance.data.spendableMicroAlgos)} ALGO spendable`
+                  : 'Wallet balance unavailable'}
+            </span>
+            <button
+              type="button"
+              className="refresh-btn"
+              onClick={onRefreshBalance}
+              disabled={balanceLoading}
+              aria-label="Refresh wallet balance"
+              title="Refresh balance"
+            >
+              ↻
+            </button>
+          </div>
+          {insufficient ? (
+            <span className="insufficient">
+              Add ALGO to your wallet first. Each mint needs {requiredAlgo} ALGO spendable.
+              {config.network.faucetUrl && (
+                <>
+                  {' '}
+                  <a href={config.network.faucetUrl} target="_blank" rel="noreferrer">
+                    Open the {config.network.label} faucet <ArrowIcon size={11} />
+                  </a>
+                </>
+              )}
+            </span>
+          ) : (
+            <span className="cost-note">One approval = one pal. 0.1 ALGO stays locked in it. 0.001 ALGO network fee.</span>
+          )}
+          {config.demoEnabled && (
+            <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
+              Try demo mode instead →
+            </button>
+          )}
+        </div>
+      );
+    }
+  } else if (demo && !soldOut) {
+    helper = (
+      <div className="pod-helper">
+        <span className="cost-note">No wallet needed. Each demo mint draws a random pal and saves it on this server.</span>
+      </div>
+    );
+  }
+
+  const hello = token ? HELLOS[token.id % HELLOS.length] : '';
+  const screenClass = [
+    'pod-screen',
+    reaction ? `is-${reaction.type}` : '',
+    token?.holo ? 'is-holo' : '',
+  ].filter(Boolean).join(' ');
+
+  return (
+    <section className="pod-wrap" aria-label="Pal pod: adopt a random pal">
+      <div className="pod">
+        <div className="pod-head">
+          <span className="pod-brand">TOKE·BOY</span>
+          <span className="pod-led"><i /> {!loaded ? 'BOOTING' : soldOut ? 'BOX EMPTY' : 'LINE OPEN'}</span>
+        </div>
+
+        <div className={screenClass} id="mint">
+          <div className="pod-screen-top">
+            <span className="pod-tag">
+              {!loaded ? 'LOADING' : soldOut ? 'LAST PAL' : drawn ? 'YOU DREW' : "TODAY'S PAL"}
+            </span>
+            <span className="pod-num">#{pad(token?.id || 1)}</span>
+          </div>
+
+          {token && (
+            <div className="pod-art" key={token.id}>
+              <img
+                src={token.image}
+                width="640"
+                height="640"
+                alt={`${token.name}: ${token.pal}, ${token.strain} strain, ${token.hangout}`}
+              />
+              {token.holo && <span className="foil" aria-hidden="true" />}
+            </div>
+          )}
+
+          {reaction && (
+            <div className="react-fx" key={reaction.key} aria-hidden="true">
+              <span className="fx fx-a">{reaction.fx[0]}</span>
+              <span className="fx fx-b">{reaction.fx[1]}</span>
+              <span className="fx fx-c">{reaction.fx[2]}</span>
+            </div>
+          )}
+
+          <div className="pod-bubble" aria-live="polite">
+            {bubble || hello}
+          </div>
+
+          {token && (
+            <div className="pod-screen-foot">
+              <strong>{token.pal}</strong>
+              <span>{token.strain} · {token.hangout}</span>
+              {token.holo && <em>★ HOLO</em>}
+            </div>
+          )}
+        </div>
+
+        <div className="pod-buttons" role="group" aria-label="Play with this pal">
+          <button type="button" className="pad-btn pad-poke" onClick={() => poke('poke')}>POKE</button>
+          <button type="button" className="pad-btn pad-treat" onClick={() => poke('treat')}>TREAT</button>
+          <button type="button" className="pad-btn pad-pet" onClick={() => poke('pet')}>PET</button>
+        </div>
+
+        <div className="pod-controls">
+          <div className="pod-line">
+            <span><strong>{minted}</strong> adopted</span>
+            <div
+              className="meter"
+              role="progressbar"
+              aria-label="Pals adopted"
+              aria-valuemin={0}
+              aria-valuemax={total}
+              aria-valuenow={minted}
+            >
+              <div className="meter-fill" style={{ width: `${percent}%` }} />
+            </div>
+            <span><strong>{remaining}</strong> left</span>
+          </div>
+          <p className="pod-next">
+            {percentLabel}% of 420 · {soldOut ? 'All pals adopted' : `${remaining} pals still in the box`}
+          </p>
+
+          {inProgress && (
+            <div className="notice notice-warn" role="status">
+              A mint{state.activeAttempt ? ` for #${pad(state.activeAttempt.token)}` : ''} is already in progress,
+              likely from another tab. Only one pal can be adopted at a time. It unlocks by itself after a few minutes.
+            </div>
+          )}
+
+          {!soldOut && mode === 'real' && urlTooLong && (
+            <div className="notice notice-warn">
+              Real minting needs a shorter https address: the metadata link is {assetUrlBytes} bytes and
+              Algorand allows {maxUrlBytes}. Set <code>PUBLIC_BASE_URL</code> or use demo mode.
+            </div>
+          )}
+
+          {soldOut ? (
+            <div className="soldout-box">
+              <span className="soldout-icon" aria-hidden="true"><Mascot size={34} /></span>
+              <div>
+                <strong>All 420 pals found a home.</strong>
+                <span>{demo ? 'Reset the demo to fill the box again.' : 'The box is empty. Thanks for playing!'}</span>
+              </div>
+            </div>
+          ) : (
+            <>
+              <button type="button" className="btn btn-pink btn-adopt" onClick={onMint} disabled={disabled}>
+                {busy && <Spinner />}
+                <span>{label}</span>
+              </button>
+
+              {mint.error && <div className="notice notice-error" role="alert">{mint.error}</div>}
+
+              {lastMinted && !busy && (
+                <div className="success-box" role="status">
+                  <img className="success-art" src={lastMinted.tokenData?.image || `/a/${lastMinted.token}.png`} alt="" width="56" height="56" />
+                  <div className="success-copy">
+                    <span className="label label-success">
+                      {lastMinted.demo ? 'Demo adoption complete' : 'Minted on-chain'}
+                    </span>
+                    <strong>
+                      Toke Pal #{pad(lastMinted.token)} {lastMinted.demo ? 'is in the demo box' : 'is yours'}
+                    </strong>
+                    {lastMinted.demo ? (
+                      <span>No transaction was sent. Reset the demo any time.</span>
+                    ) : (
+                      <span>
+                        ASA #{lastMinted.assetId} ·{' '}
+                        <a href={`${config.network.explorerBase}/asset/${lastMinted.assetId}`} target="_blank" rel="noreferrer">
+                          View on explorer <ArrowIcon size={11} />
+                        </a>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {helper}
+            </>
+          )}
+        </div>
+      </div>
+      <span className="pod-sticker pod-sticker-a" aria-hidden="true">1 mint = 1 pal</span>
+      <span className="pod-sticker pod-sticker-b" aria-hidden="true">est. 420</span>
+    </section>
+  );
+}
+
+const STAT_ROWS = [
+  ['chill', 'Chill'],
+  ['munchies', 'Munchies'],
+  ['giggles', 'Giggles'],
+  ['zoomies', 'Zoomies'],
+];
+
+function StatBars({ stats }) {
+  return (
+    <div className="stat-bars" aria-label="Pal stats">
+      {STAT_ROWS.map(([key, label]) => {
+        const value = stats?.[key] ?? 0;
+        return (
+          <div className="stat-row" key={key}>
+            <span className="stat-label">{label}</span>
+            <div className="stat-track">
+              <div className="stat-fill" style={{ width: `${value * 10}%` }} />
+            </div>
+            <span className="stat-num">{value}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function FactsStrip({ config }) {
+  const cost = Number(config.mintCostMicroAlgos) / 1_000_000;
+  return (
+    <section className="strip" aria-label="Collection facts">
+      <div className="strip-grid">
+        <div className="fact fact-a">
+          <span className="fact-num">420</span>
+          <span className="fact-label">pals in the box</span>
+          <span className="fact-sub">10 pals × 7 strains × 6 hangouts</span>
+        </div>
+        <div className="fact fact-b">
+          <span className="fact-num">1 in 5</span>
+          <span className="fact-label">is a Holo</span>
+          <span className="fact-sub">84 shiny pals with a foil sheen</span>
+        </div>
+        <div className="fact fact-c">
+          <span className="fact-num">1 = 1</span>
+          <span className="fact-label">one mint, one pal</span>
+          <span className="fact-sub">No batch button. Ever.</span>
+        </div>
+        <div className="fact fact-d">
+          <span className="fact-num">{cost}</span>
+          <span className="fact-label">ALGO to adopt</span>
+          <span className="fact-sub">0.1 locked in the pal + 0.001 fee</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function HowItWorks({ config }) {
+  const cost = Number(config.mintCostMicroAlgos) / 1_000_000;
+  return (
+    <section id="how" className="how">
+      <div className="how-head">
+        <span className="kicker">How to play</span>
+        <h2>Three moves. One pal.</h2>
+      </div>
+      <div className="how-grid">
+        <article className="how-card how-1">
+          <span className="how-num">01</span>
+          <h3>Connect &amp; insert</h3>
+          <p>Connect Pera Wallet. Each mint needs {cost} ALGO spendable. Your keys never leave your wallet.</p>
+        </article>
+        <article className="how-card how-2">
+          <span className="how-num">02</span>
+          <h3>Press adopt</h3>
+          <p>One approval draws a random pal from the box: one ASA, supply 1, no admin keys, metadata locked by hash.</p>
+        </article>
+        <article className="how-card how-3">
+          <span className="how-num">03</span>
+          <h3>Say hi</h3>
+          <p>Your pal lands in your wallet as a playable card: Signature Move, strain twist, Mastery XP and a spot in the Pal-dex.</p>
+        </article>
+      </div>
+      <p className="how-foot">
+        Real mints run on Algorand <strong>{config.network.label}</strong>. Each mint needs {cost} ALGO spendable:
+        0.1 ALGO stays locked as the account&apos;s asset minimum balance and 0.001 ALGO is the network fee.
+        {config.network.faucetUrl && (
+          <>
+            {' '}Need test ALGO?{' '}
+            <a href={config.network.faucetUrl} target="_blank" rel="noreferrer">
+              Use the {config.network.label} faucet <ArrowIcon size={11} />
+            </a>
+          </>
+        )}
+      </p>
+    </section>
+  );
+}
+
+const CARD_POWERS = [
+  {
+    tag: '01 · Play your pal',
+    title: 'Your card is your player',
+    text: 'Every card you own joins Sticker Flick with its own Zoomies, Munchies, strain twist and Home Turf bonus. Starter pals are free practice; your cards hit harder.',
+  },
+  {
+    tag: '02 · Signature move',
+    title: 'One big move per stage',
+    text: 'Each of the ten pals brings a named Signature Move you can trigger once per stage: an extra flick, a syrup shield, a bowl pull, double cookie points and more.',
+  },
+  {
+    tag: '03 · Card mastery',
+    title: 'Level up every single card',
+    text: 'Clear stages with a card to earn Mastery XP. Each level adds +5% score, up to Lv 5. Every card has its own track, so every card is worth playing.',
+  },
+  {
+    tag: '04 · Real ownership',
+    title: 'Your wallet is your deck',
+    text: 'Real mints are checked on chain. The game reads the Toke Pal assets in your wallet, so your cards keep working after a sale or a trade.',
+  },
+];
+
+function CardPowers() {
+  return (
+    <section id="powers" className="powers" aria-labelledby="powers-title">
+      <div className="powers-head">
+        <span className="kicker">NFT utility</span>
+        <h2 id="powers-title">Your pal is a playable card.</h2>
+        <p className="section-lead">
+          A Toke Pal is more than a picture. Every card you own is a player in Sticker Flick, with a
+          one-use Signature Move and a Mastery track that grows as you play.
+        </p>
+      </div>
+      <div className="powers-grid">
+        {CARD_POWERS.map((power) => (
+          <article className="power-card" key={power.tag}>
+            <span className="power-tag">{power.tag}</span>
+            <h3>{power.title}</h3>
+            <p>{power.text}</p>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PalDex({
+  tokens,
+  mintedMap,
+  state,
+  filter,
+  hangoutFilter,
+  holoOnly,
+  onFilterChange,
+  onHangoutChange,
+  onHoloToggle,
+  onResetFilters,
+  onRandom,
+  visibleCount,
+  onShowMore,
+  onSelect,
+}) {
+  const minted = state?.minted ?? 0;
+  const total = state?.total ?? tokens.length;
+  const filters = [
+    { key: 'all', label: 'All', count: total },
+    { key: 'available', label: 'Available', count: Math.max(0, total - minted) },
+    { key: 'minted', label: 'Adopted', count: minted },
+  ];
+  const hangouts = useMemo(() => {
+    const seen = new Map();
+    for (const token of tokens) {
+      if (!seen.has(token.hangoutSlug)) {
+        seen.set(token.hangoutSlug, { slug: token.hangoutSlug, name: token.hangout, hex: token.hangoutHex });
+      }
+    }
+    return [...seen.values()];
+  }, [tokens]);
+  const inStatus = useMemo(() => {
+    let list = tokens;
+    if (filter === 'minted') list = list.filter((token) => mintedMap.has(token.id));
+    else if (filter === 'available') list = list.filter((token) => !mintedMap.has(token.id));
+    if (holoOnly) list = list.filter((token) => token.holo);
+    return list;
+  }, [tokens, filter, holoOnly, mintedMap]);
+  const hangoutCounts = useMemo(() => {
+    const counts = new Map();
+    for (const token of inStatus) counts.set(token.hangoutSlug, (counts.get(token.hangoutSlug) || 0) + 1);
+    return counts;
+  }, [inStatus]);
+  const filtered = useMemo(() => {
+    if (hangoutFilter === 'all') return inStatus;
+    return inStatus.filter((token) => token.hangoutSlug === hangoutFilter);
+  }, [inStatus, hangoutFilter]);
+  const visible = filtered.slice(0, visibleCount);
+  const hidden = filtered.length - visible.length;
+  const holoCount = useMemo(() => tokens.filter((token) => token.holo).length, [tokens]);
+
+  return (
+    <section id="paldex" className="paldex">
+      <div className="dex-head">
+        <div className="dex-title">
+          <span className="kicker">The Pal-dex</span>
+          <h2>Meet all 420.</h2>
+          <p className="section-lead">
+            Every pal has a card: stats, a signature move and a vibe. Adopted pals get a stamp.
+            Tap any card to open it.
+          </p>
+        </div>
+        <div className="dex-tools">
+          <div className="tabs" role="tablist" aria-label="Filter by status">
+            {filters.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                aria-selected={filter === item.key}
+                className={`tab ${filter === item.key ? 'is-active' : ''}`}
+                onClick={() => onFilterChange(item.key)}
+              >
+                {item.label} <span className="tab-count">{item.count}</span>
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className={`holo-toggle ${holoOnly ? 'is-active' : ''}`}
+            aria-pressed={holoOnly}
+            onClick={onHoloToggle}
+          >
+            ★ Holo only <span className="tab-count">{holoCount}</span>
+          </button>
+          <button type="button" className="btn btn-lime btn-sm" onClick={onRandom}>
+            🎲 Random pal
+          </button>
+        </div>
+      </div>
+
+      <div className="chip-row" role="group" aria-label="Filter by hangout">
+        <button
+          type="button"
+          className={`chip-btn ${hangoutFilter === 'all' ? 'is-active' : ''}`}
+          aria-pressed={hangoutFilter === 'all'}
+          onClick={() => onHangoutChange('all')}
+        >
+          All hangouts
+        </button>
+        {hangouts.map((hangout) => (
+          <button
+            key={hangout.slug}
+            type="button"
+            className={`chip-btn ${hangoutFilter === hangout.slug ? 'is-active' : ''}`}
+            aria-pressed={hangoutFilter === hangout.slug}
+            onClick={() => onHangoutChange(hangout.slug)}
+          >
+            <i style={{ backgroundColor: hangout.hex }} aria-hidden="true" />
+            {hangout.name} <span className="tab-count">{hangoutCounts.get(hangout.slug) || 0}</span>
+          </button>
+        ))}
+      </div>
+
+      {visible.length === 0 ? (
+        <div className="empty-state">
+          <span className="empty-art" aria-hidden="true"><Mascot size={52} /></span>
+          {filter === 'minted' ? (
+            <>
+              <h3>No pals adopted yet.</h3>
+              <p>{state?.mode === 'demo' ? 'Try a demo mint to see how the draw works.' : 'Adopt a random pal to start your box.'}</p>
+            </>
+          ) : (
+            <>
+              <h3>Nothing here.</h3>
+              <p>Try another hangout, or turn the Holo filter off.</p>
+            </>
+          )}
+          <button type="button" className="btn btn-ink btn-sm" onClick={onResetFilters}>Show all pals</button>
+        </div>
+      ) : (
+        <div className="pal-grid">
+          {visible.map((token) => {
+            const record = mintedMap.get(token.id);
+            return (
+              <button
+                key={token.id}
+                type="button"
+                className={`pal-card ${record ? 'is-minted' : ''} ${token.holo ? 'is-holo' : ''}`}
+                style={{ '--hang': token.hangoutHex }}
+                onClick={() => onSelect(token.id)}
+                aria-label={`${token.name}, ${token.pal}, ${token.strain} strain, ${token.hangout}, ${token.vibe} vibe, ${token.finish}, ${record ? 'adopted' : 'available'}`}
+              >
+                <div className="pal-card-head">
+                  <span className="pal-card-name">{token.pal}</span>
+                  <span className="pal-card-num">#{pad(token.id)}</span>
+                </div>
+                <div className="pal-card-art" style={{ backgroundColor: token.hangoutHex }}>
+                  <img src={token.image} alt="" width="480" height="480" loading="lazy" decoding="async" />
+                  {token.holo && <span className="foil" aria-hidden="true" />}
+                  {token.holo && <span className="holo-tag">★ HOLO</span>}
+                  {record && <span className="minted-tag">ADOPTED</span>}
+                </div>
+                <div className="pal-card-foot">
+                  <span className="mini-tag"><i style={{ backgroundColor: token.strainHex }} aria-hidden="true" />{token.strain}</span>
+                  <span className="mini-tag">{token.hangout}</span>
+                </div>
+                <div className="pal-card-sub">
+                  <span>{token.vibe} · {token.move}</span>
+                  <span className="pal-card-open">card →</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {hidden > 0 && (
+        <div className="dex-more">
+          <button type="button" className="btn btn-ink" onClick={onShowMore}>
+            Show {Math.min(PAGE_SIZE, hidden)} more pals
+          </button>
+          <span>Showing {visible.length} of {filtered.length}</span>
+        </div>
+      )}
+      {hidden === 0 && filtered.length > 0 && (
+        <p className="end-note">That is the whole box. All {filtered.length} shown.</p>
+      )}
+    </section>
+  );
+}
+
+function PalModal({
+  token,
+  record,
+  owned,
+  mastery,
+  state,
+  config,
+  mode,
+  address,
+  connecting,
+  balanceLoading,
+  insufficient,
+  mintBusy,
+  urlTooLong,
+  assetUrlBytes,
+  maxUrlBytes,
+  onClose,
+  onMint,
+  onConnect,
+  onTryDemo,
+  onPlay,
+}) {
+  const closeRef = useRef(null);
+  const demo = mode === 'demo';
+  const explorer = config.network.explorerBase;
+  const cost = Number(config.mintCostMicroAlgos) / 1_000_000;
+  const moveInfo = signatureMoveFor(token.palSlug);
+  const twistInfo = twistForStrain(token.strain);
+  const cardMastery = levelForXp(mastery?.[token.id] || 0);
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    closeRef.current?.focus();
+    const onKey = (event) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
+  let cta = null;
+  if (!record && !state?.soldOut) {
+    if (!demo && urlTooLong) {
+      cta = (
+        <div className="modal-note">
+          <span className="label">Public URL too long</span>
+          <p>
+            Real minting needs a metadata link of {maxUrlBytes} bytes or less. This address makes it{' '}
+            {assetUrlBytes} bytes. Set <code>PUBLIC_BASE_URL</code> to a shorter https address first.
+          </p>
+          {config.demoEnabled && (
+            <button type="button" className="text-btn" onClick={onTryDemo}>Try the demo instead →</button>
+          )}
+        </div>
+      );
+    } else {
+      let label;
+      let disabled = mintBusy || state?.inProgress;
+      let action = onMint;
+      if (demo) {
+        label = mintBusy ? 'Adopting…' : 'Adopt a random pal · demo';
+      } else if (!address) {
+        label = connecting ? 'Connecting…' : 'Connect Pera Wallet';
+        disabled = disabled || connecting;
+        action = onConnect;
+      } else if (insufficient) {
+        label = 'Not enough ALGO';
+        disabled = true;
+      } else {
+        label = mintBusy ? 'Adopting…' : `Adopt a random pal · ${cost} ALGO`;
+      }
+      cta = (
+        <div className="modal-cta">
+          <button type="button" className="btn btn-pink btn-block" onClick={action} disabled={disabled}>
+            {mintBusy && <Spinner />}
+            <span>{label}</span>
+          </button>
+          <p className="modal-hint">
+            Still in the box. Each mint draws a random pal, so you may draw this one or any other pal
+            still inside.
+          </p>
+          {!demo && address && !balanceLoading && insufficient && (
+            <p className="modal-hint modal-hint-warn">
+              Add at least {cost} ALGO spendable first.{' '}
+              {config.network.faucetUrl && (
+                <a href={config.network.faucetUrl} target="_blank" rel="noreferrer">
+                  Open faucet <ArrowIcon size={11} />
+                </a>
+              )}
+            </p>
+          )}
+        </div>
+      );
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="pal-modal-title">
+        <button ref={closeRef} type="button" className="modal-close" onClick={onClose} aria-label="Close pal card">
+          ✕
+        </button>
+
+        <div className={`modal-card-art ${token.holo ? 'is-holo' : ''}`} style={{ backgroundColor: token.hangoutHex }}>
+          <img src={token.image} width="720" height="720" alt={`${token.name}: ${token.description}`} />
+          {token.holo && <span className="foil" aria-hidden="true" />}
+          <div className="modal-art-tags">
+            {token.holo && <span className="holo-tag">★ HOLO</span>}
+            <span className="modal-edition">#{pad(token.id)} / 420</span>
+          </div>
+        </div>
+
+        <div className="modal-info">
+          <span className="kicker">
+            {record ? (record.mode === 'demo' ? 'Demo adoption' : `Minted on ${config.network.label}`) : `Toke Pal #${pad(token.id)}`}
+          </span>
+          <h2 id="pal-modal-title">{token.pal}</h2>
+          <p className="modal-desc">{token.description}</p>
+
+          <div className="move-box">
+            <span className="label">Signature move</span>
+            <strong>{token.move}</strong>
+            <span className="move-vibe">{token.vibe} vibe</span>
+          </div>
+
+          <StatBars stats={token.stats} />
+
+          <dl className="trait-table">
+            <div><dt>Pal</dt><dd>{token.pal}</dd></div>
+            <div>
+              <dt>Strain</dt>
+              <dd><i className="swatch" style={{ backgroundColor: token.strainHex }} aria-hidden="true" />{token.strain}</dd>
+            </div>
+            <div>
+              <dt>Hangout</dt>
+              <dd><i className="swatch" style={{ backgroundColor: token.hangoutHex }} aria-hidden="true" />{token.hangout}</dd>
+            </div>
+            <div><dt>Vibe</dt><dd>{token.vibe}</dd></div>
+            <div><dt>Finish</dt><dd>{token.finish}</dd></div>
+          </dl>
+
+          <div className="modal-perks" aria-label="Sticker Flick card perks">
+            <span className="label">In Sticker Flick</span>
+            <div className="perk-row">
+              <strong>✦ {moveInfo?.name || 'Signature Move'}</strong>
+              <span>{moveInfo?.blurb || 'One active move per stage.'}</span>
+            </div>
+            <div className="perk-row">
+              <strong>Twist: {twistInfo?.twist || token.strain}</strong>
+              <span>{twistInfo?.blurb || 'A strain rule change.'}</span>
+            </div>
+            <div className="perk-row">
+              <strong>Home Turf: {token.hangout}</strong>
+              <span>+10% flick power and +3 points per cookie in this hangout.</span>
+            </div>
+            <div className="perk-row">
+              <strong>Mastery Lv {cardMastery.level} · {cardMastery.title}</strong>
+              {owned ? (
+                <>
+                  <span>
+                    {cardMastery.maxed
+                      ? `Top level · +${bonusPctForLevel(cardMastery.level)}% score`
+                      : cardMastery.level === 1
+                        ? `${cardMastery.into}/${cardMastery.need} XP to Lv 2 · +${bonusPctForLevel(2)}% score at Lv 2`
+                        : `${cardMastery.into}/${cardMastery.need} XP to Lv ${cardMastery.level + 1} · +${bonusPctForLevel(cardMastery.level)}% score now`}
+                  </span>
+                  <div className="mastery-track" aria-hidden="true">
+                    <div className="mastery-fill" style={{ width: `${cardMastery.pct}%` }} />
+                  </div>
+                </>
+              ) : (
+                <span>Adopt this card, then clear stages with it to earn XP and a score bonus.</span>
+              )}
+            </div>
+            {owned && (
+              <button type="button" className="btn btn-lime btn-sm btn-block modal-play" onClick={() => onPlay(token.id)}>
+                Play this card in Sticker Flick
+              </button>
+            )}
+          </div>
+
+          {cta}
+
+          {record && (
+            <div className={`ownership-box ${record.mode === 'demo' ? 'is-demo' : ''}`}>
+              <div className="ownership-head">
+                <span className="label">{record.mode === 'demo' ? 'Demo record' : 'On-chain record'}</span>
+                <span className="ownership-badge">{record.mode === 'demo' ? 'Not on chain' : 'Adopted'}</span>
+              </div>
+              {record.mode === 'demo' ? (
+                <p>This demo adoption is saved on this server only. No wallet was charged and no transaction was sent.</p>
+              ) : (
+                <dl className="record-list">
+                  <div>
+                    <dt>Asset ID</dt>
+                    <dd><a href={`${explorer}/asset/${record.assetId}`} target="_blank" rel="noreferrer">ASA #{record.assetId} <ArrowIcon size={11} /></a></dd>
+                  </div>
+                  <div>
+                    <dt>Transaction</dt>
+                    <dd><a href={`${explorer}/transaction/${record.txId}`} target="_blank" rel="noreferrer">{shortAddress(record.txId, 8, 6)} <ArrowIcon size={11} /></a></dd>
+                  </div>
+                  <div>
+                    <dt>Owner</dt>
+                    <dd><a href={`${explorer}/account/${record.owner}`} target="_blank" rel="noreferrer">{shortAddress(record.owner, 6, 6)} <ArrowIcon size={11} /></a></dd>
+                  </div>
+                  <div>
+                    <dt>Adopted</dt>
+                    <dd>{formatDate(record.mintedAt)}</dd>
+                  </div>
+                  <div>
+                    <dt>Metadata</dt>
+                    <dd><a href={`/m/${token.id}.json`} target="_blank" rel="noreferrer">ARC-3 JSON <ArrowIcon size={11} /></a></dd>
+                  </div>
+                </dl>
+              )}
+            </div>
+          )}
+
+          {!record && state?.soldOut && (
+            <div className="modal-note">
+              <span className="label">Box empty</span>
+              <p>All 420 pals have been adopted. This one already has a home.</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Footer({ config }) {
+  return (
+    <footer className="site-footer">
+      <div className="footer-inner">
+        <div className="footer-brand">
+          <Mascot size={26} />
+          <span>Toke Pals</span>
+        </div>
+        <p>
+          420 one-of-one sticker pals on Algorand {config.network.label}. 10 pals × 7 strains × 6 hangouts,
+          adopted one at a time.
+        </p>
+        <a href="#top" className="footer-top">Back to top ↑</a>
+      </div>
+    </footer>
+  );
+}
+
+export default function App() {
+  const [config, setConfig] = useState(null);
+  const [collection, setCollection] = useState(null);
+  const [mode, setMode] = useState(readStoredMode);
+  const [state, setState] = useState(null);
+  const [booting, setBooting] = useState(true);
+  const [bootError, setBootError] = useState(null);
+  const [mint, setMint] = useState({ step: 'idle', error: null, prepared: null });
+  const [lastMinted, setLastMinted] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [selectedId, setSelectedId] = useState(null);
+  const [filter, setFilter] = useState('all');
+  const [hangoutFilter, setHangoutFilter] = useState('all');
+  const [holoOnly, setHoloOnly] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [balance, setBalance] = useState({ loading: false, data: null, error: null });
+  const [mastery, setMastery] = useState(readMastery);
+  const [holdings, setHoldings] = useState({ address: null, tokenIds: [], loaded: false });
+  const [playRequest, setPlayRequest] = useState(null);
+  const [tab, setTab] = useState(tabFromHash);
+  const hubRef = useRef(null);
+  const mintBusyRef = useRef(false);
+
+  const { address, connecting, connect, disconnect, sign } = usePeraWallet(config?.network?.chainId);
+
+  const showToast = useCallback((type, message, extra = {}) => {
+    setToast({ id: Date.now() + Math.random(), type, message, ...extra });
+  }, []);
+
+  const loadState = useCallback(async (targetMode) => {
+    const next = await api(`/api/state?mode=${targetMode}`);
+    setState(next);
+    return next;
+  }, []);
+
+  // Initial load: config, collection, and the active ledger.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const configQuery = encodeURIComponent(window.location.origin);
+        const [cfg, col] = await Promise.all([api(`/api/config?base=${configQuery}`), api('/api/collection')]);
+        const initialMode = readStoredMode() === 'demo' && cfg.demoEnabled ? 'demo' : 'real';
+        const initial = await api(`/api/state?mode=${initialMode}`);
+        if (cancelled) return;
+        setConfig(cfg);
+        setCollection(col);
+        setMode(initialMode);
+        setState(initial);
+        const requested = Number(new URLSearchParams(window.location.search).get('nug'));
+        if (Number.isInteger(requested) && requested >= 1 && requested <= col.tokens.length) {
+          setSelectedId(requested);
+        }
+      } catch (err) {
+        if (!cancelled) setBootError(err.message || 'Could not load the app.');
+        return;
+      }
+      if (!cancelled) setBooting(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const loadBalance = useCallback(async () => {
+    if (!address) {
+      setBalance({ loading: false, data: null, error: null });
+      return;
+    }
+    setBalance((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const data = await api(`/api/account/${address}`);
+      setBalance({ loading: false, data, error: null });
+    } catch (err) {
+      setBalance({ loading: false, data: null, error: err.message });
+    }
+  }, [address]);
+
+  useEffect(() => {
+    loadBalance();
+  }, [loadBalance]);
+
+  // Real mints: also read which Toke Pal assets the wallet holds on chain.
+  useEffect(() => {
+    if (mode !== 'real' || !address) {
+      setHoldings({ address: null, tokenIds: [], loaded: false });
+      return undefined;
+    }
+    let cancelled = false;
+    api(`/api/holdings/${address}`)
+      .then((result) => {
+        if (!cancelled) setHoldings({ address, tokenIds: result.tokenIds || [], loaded: true });
+      })
+      .catch(() => {
+        if (!cancelled) setHoldings({ address, tokenIds: [], loaded: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, address, state?.minted]);
+
+  const handleCardXp = useCallback((id, amount) => {
+    setMastery((prev) => {
+      const next = { ...prev, [id]: (prev[id] || 0) + amount };
+      writeMastery(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = setTimeout(() => setToast(null), 7000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const handleConnect = useCallback(async () => {
+    try {
+      const account = await connect();
+      if (account) showToast('info', `Wallet connected: ${shortAddress(account, 6, 6)}`);
+      return account;
+    } catch (err) {
+      showToast('error', err.message || 'Could not connect the wallet.');
+      throw err;
+    }
+  }, [connect, showToast]);
+
+  const handleDisconnect = useCallback(async () => {
+    await disconnect();
+    setLastMinted(null);
+    showToast('info', 'Wallet disconnected.');
+  }, [disconnect, showToast]);
+
+  const switchMode = useCallback(
+    async (nextMode) => {
+      if (mintBusyRef.current || nextMode === mode) return;
+      if (nextMode === 'demo' && !config?.demoEnabled) {
+        showToast('error', 'Demo mode is turned off on this server.');
+        return;
+      }
+      setMode(nextMode);
+      setFilter('all');
+      setHangoutFilter('all');
+      setHoloOnly(false);
+      setVisibleCount(PAGE_SIZE);
+      setLastMinted(null);
+      setMint({ step: 'idle', error: null, prepared: null });
+      setState(null);
+      try {
+        localStorage.setItem('nug-mode', nextMode);
+      } catch {
+        /* storage may be unavailable */
+      }
+      try {
+        await loadState(nextMode);
+      } catch (err) {
+        showToast('error', err.message || 'Could not load the mint line.');
+      }
+    },
+    [mode, config, loadState, showToast]
+  );
+
+  const resetDemo = useCallback(async () => {
+    if (!window.confirm('Reset all demo adoptions? This only clears demo records and never touches the chain.')) return;
+    try {
+      const result = await api('/api/demo/reset', { method: 'POST' });
+      setState(result.state);
+      setLastMinted(null);
+      setMint({ step: 'idle', error: null, prepared: null });
+      showToast('info', 'Demo box cleared.');
+    } catch (err) {
+      showToast('error', err.message || 'Could not reset the demo.');
+    }
+  }, [showToast]);
+
+  const handleMint = useCallback(async () => {
+    if (mintBusyRef.current) return;
+    if (!config || !collection || !state || state.soldOut || state.inProgress) return;
+
+    if (mode === 'real') {
+      const bytes = new TextEncoder().encode(
+        new URL('/m/420.json#arc3', config.metadataBase || window.location.origin).href
+      ).length;
+      if (bytes > (config.assetUrlMaxBytes || 96)) {
+        showToast('error', 'Real minting needs a shorter public URL. Set PUBLIC_BASE_URL or use demo mode.');
+        return;
+      }
+    }
+
+    if (mode === 'real' && !address) {
+      await handleConnect().catch(() => {});
+      return;
+    }
+
+    mintBusyRef.current = true;
+    setLastMinted(null);
+    setMint({ step: 'preparing', error: null, prepared: null });
+    let prepared = null;
+
+    try {
+      prepared = await api('/api/mint/prepare', {
+        method: 'POST',
+        body: JSON.stringify({ mode, address: address || undefined, baseUrl: window.location.origin }),
+      });
+      setMint({ step: mode === 'real' ? 'signing' : 'confirming', error: null, prepared });
+
+      let response;
+      if (mode === 'real') {
+        let signedTxn;
+        try {
+          signedTxn = await sign(prepared.txn, address);
+        } catch (signErr) {
+          await api('/api/mint/cancel', {
+            method: 'POST',
+            body: JSON.stringify({ mode, attemptId: prepared.attemptId }),
+          }).catch(() => {});
+          prepared = null;
+          if (isCancellation(signErr)) {
+            setMint({ step: 'idle', error: null, prepared: null });
+            showToast('info', 'Mint cancelled. Nothing was sent.');
+            return;
+          }
+          throw new Error(errorText(signErr));
+        }
+        setMint({ step: 'confirming', error: null, prepared });
+        response = await api('/api/mint/submit', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'real', attemptId: prepared.attemptId, signedTxn }),
+        });
+      } else {
+        // Small pause so the demo feels like the real confirm step.
+        await sleep(800);
+        response = await api('/api/mint/submit', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'demo', attemptId: prepared.attemptId }),
+        });
+      }
+
+      const record = response.minted;
+      if (response.state) {
+        setState(response.state);
+      } else {
+        await loadState(mode);
+      }
+      const tokenData = collection.tokens[record.token - 1];
+      const richRecord = { ...record, tokenData, demo: mode === 'demo' };
+      setLastMinted(richRecord);
+      setMint({ step: 'idle', error: null, prepared: null });
+      setToast({
+        id: Date.now() + Math.random(),
+        type: 'success',
+        message:
+          mode === 'demo'
+            ? `Demo adoption complete: Toke Pal #${pad(record.token)}.`
+            : `Toke Pal #${pad(record.token)} is on-chain. ASA #${record.assetId}.`,
+        record: richRecord,
+      });
+      if (mode === 'real') loadBalance();
+    } catch (err) {
+      if (prepared && mode === 'real' && err?.code !== 'CONFIRMATION_TIMEOUT') {
+        await api('/api/mint/cancel', {
+          method: 'POST',
+          body: JSON.stringify({ mode, attemptId: prepared.attemptId }),
+        }).catch(() => {});
+      }
+      setMint({ step: 'idle', error: err.message || 'The mint did not finish. Please try again.', prepared: null });
+      loadState(mode).catch(() => {});
+    } finally {
+      mintBusyRef.current = false;
+    }
+  }, [address, collection, config, handleConnect, loadBalance, loadState, mode, showToast, sign, state]);
+
+  const selectTab = useCallback((key, options = {}) => {
+    if (!HUB_KEYS.includes(key)) return;
+    const { scroll = true, updateHash = true } = options;
+    setTab(key);
+    if (updateHash) {
+      try {
+        window.history.replaceState(null, '', `#${key}`);
+      } catch {
+        /* history may be restricted */
+      }
+    }
+    if (scroll) {
+      window.requestAnimationFrame(() => {
+        hubRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  }, []);
+
+  const openModal = useCallback((id) => {
+    setSelectedId(id);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('nug', String(id));
+      url.hash = `nug-${id}`;
+      window.history.replaceState(null, '', url);
+    } catch {
+      /* history may be restricted */
+    }
+  }, []);
+
+  const closeModal = useCallback(() => {
+    setSelectedId(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('nug');
+      url.hash = '';
+      window.history.replaceState(null, '', url.pathname + url.search);
+    } catch {
+      /* history may be restricted */
+    }
+  }, []);
+
+  const playCard = useCallback((id) => {
+    closeModal();
+    selectTab('game');
+    setPlayRequest({ id, nonce: `${Date.now()}-${Math.random()}` });
+  }, [closeModal, selectTab]);
+
+  // Hash links such as /#book open that tab, including on first load.
+  useEffect(() => {
+    if (booting) return undefined;
+    const applyHash = () => {
+      const key = window.location.hash.replace(/^#/, '');
+      if (!HUB_KEYS.includes(key)) return;
+      setTab(key);
+      window.requestAnimationFrame(() => {
+        hubRef.current?.scrollIntoView({ block: 'start' });
+      });
+    };
+    applyHash();
+    window.addEventListener('hashchange', applyHash);
+    return () => window.removeEventListener('hashchange', applyHash);
+  }, [booting]);
+
+  const tokens = collection?.tokens || [];
+  const mintedMap = useMemo(() => new Map((state?.mints || []).map((record) => [record.token, record])), [state]);
+
+  // Cards in the player's box: demo adoptions in demo mode, or the connected
+  // wallet's real mints plus the Toke Pal assets it holds on chain. Transfers
+  // keep working because the chain is the source of truth for holdings.
+  const ownedIds = useMemo(() => {
+    if (!state?.mints) return [];
+    if (mode === 'demo') return state.mints.map((record) => record.token);
+    if (!address) return [];
+    const ids = new Set();
+    if (holdings.address === address && holdings.loaded) {
+      // The chain says which cards this wallet really holds.
+      for (const id of holdings.tokenIds) ids.add(id);
+    } else {
+      // Fallback while the holdings call loads or if the node is unavailable.
+      for (const record of state.mints) {
+        if (record.owner === address) ids.add(record.token);
+      }
+    }
+    return [...ids].sort((a, b) => a - b);
+  }, [state, mode, address, holdings]);
+  const ownedSet = useMemo(() => new Set(ownedIds), [ownedIds]);
+  const spotlightId = spotlightIdForDate(new Date(), tokens.length || 420);
+
+  const drawnToken = mint.prepared?.token ? tokens[mint.prepared.token - 1] : null;
+  let featured = null;
+  if (tokens.length) {
+    if (state?.soldOut) featured = tokens[tokens.length - 1];
+    else if (drawnToken) featured = drawnToken;
+    else featured = tokens[spotlightId - 1] || tokens[0];
+  }
+  const selectedToken = selectedId ? tokens[selectedId - 1] : null;
+  const selectedRecord = selectedId ? mintedMap.get(selectedId) : null;
+
+  const assetUrlBytes = config
+    ? new TextEncoder().encode(
+        new URL('/m/420.json#arc3', config.metadataBase || window.location.origin).href
+      ).length
+    : 0;
+  const maxUrlBytes = config?.assetUrlMaxBytes || 96;
+  const urlTooLong = assetUrlBytes > maxUrlBytes;
+
+  const required = config ? BigInt(config.requiredSpendableMicroAlgos) : 101000n;
+  const spendable = balance.data ? BigInt(balance.data.spendableMicroAlgos) : null;
+  const insufficient = mode === 'real' && Boolean(address) && spendable !== null && spendable < required;
+  const checkingWallet = mode === 'real' && Boolean(address) && balance.loading && !balance.data;
+  const mintBusy = mint.step !== 'idle';
+
+  const handleFilter = (next) => {
+    setFilter(next);
+    setVisibleCount(PAGE_SIZE);
+  };
+
+  const handleHangoutFilter = (next) => {
+    setHangoutFilter(next);
+    setVisibleCount(PAGE_SIZE);
+  };
+
+  const toggleHolo = () => {
+    setHoloOnly((value) => !value);
+    setVisibleCount(PAGE_SIZE);
+  };
+
+  const resetFilters = () => {
+    setFilter('all');
+    setHangoutFilter('all');
+    setHoloOnly(false);
+    setVisibleCount(PAGE_SIZE);
+  };
+
+  const openRandom = () => {
+    if (tokens.length) openModal(1 + Math.floor(Math.random() * tokens.length));
+  };
+
+  const tabBadge = (key) => {
+    if (key === 'game') return HOLES.length;
+    if (key === 'book') return ownedIds.length;
+    if (key === 'paldex') return tokens.length || 420;
+    return CARD_POWERS.length;
+  };
+
+  const onTabKeyDown = (event, index) => {
+    let nextIndex = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % HUB_TABS.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + HUB_TABS.length) % HUB_TABS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = HUB_TABS.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const key = HUB_TABS[nextIndex].key;
+    selectTab(key, { scroll: false });
+    window.requestAnimationFrame(() => document.getElementById(`tab-${key}`)?.focus());
+  };
+
+  if (booting) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-mark"><Mascot size={64} /></div>
+        <p className="boot-title">Toke Pals</p>
+        <p className="boot-sub">Warming up the pod…</p>
+      </div>
+    );
+  }
+
+  if (bootError || !config || !collection) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-mark"><Mascot size={64} /></div>
+        <p className="boot-title">The pals are hiding.</p>
+        <p className="boot-sub">{bootError || 'Could not load the app.'}</p>
+        <button type="button" className="btn btn-pink" onClick={() => window.location.reload()}>Try again</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app">
+      <Header
+        config={config}
+        mode={mode}
+        address={address}
+        connecting={connecting}
+        balance={balance}
+        tab={tab}
+        onSelectTab={selectTab}
+        onConnect={handleConnect}
+        onDisconnect={handleDisconnect}
+      />
+      {mode === 'demo' && (
+        <DemoBar state={state} mintBusy={mintBusy} onReset={resetDemo} onExit={() => switchMode('real')} />
+      )}
+
+      <main id="top">
+        <section className="hero">
+          <div className="hero-inner">
+            <div className="hero-copy">
+              <p className="hero-eyebrow"><span aria-hidden="true">★</span> 420 one-of-one Toke Pals · Algorand</p>
+              <h1>
+                Adopt a Toke Pal.
+                <span className="hl">Tiny stoner. Big mood.</span>
+              </h1>
+              <p className="hero-lead">
+                Ten hand-drawn pals, seven strain colours and six hangouts. Every pal is a playable
+                card in Sticker Flick with its own stats, a Signature Move and a Mastery track. No
+                batch button and no quantity picker: each mint draws one random pal for your wallet.
+              </p>
+              <p className="hero-hint">
+                <span aria-hidden="true">▶</span> The pod shows today&apos;s pal. Press adopt to draw a random
+                pal from the box, or poke it, treat it, pet it.
+              </p>
+            </div>
+
+            {featured && (
+              <PalPod
+                config={config}
+                mode={mode}
+                state={state}
+                token={featured}
+                mint={mint}
+                lastMinted={lastMinted}
+                address={address}
+                connecting={connecting}
+                balance={balance}
+                balanceLoading={balance.loading}
+                insufficient={insufficient}
+                checkingWallet={checkingWallet}
+                urlTooLong={urlTooLong}
+                assetUrlBytes={assetUrlBytes}
+                maxUrlBytes={maxUrlBytes}
+                onMint={handleMint}
+                onConnect={handleConnect}
+                onRefreshBalance={loadBalance}
+                onTryDemo={() => switchMode('demo')}
+              />
+            )}
+          </div>
+        </section>
+
+        <Marquee
+          items={['420 POCKET PALS', '10 PALS', '7 STRAINS', '6 HANGOUTS', '1 IN 5 HOLO', 'ONE MINT AT A TIME', 'ON ALGORAND']}
+        />
+
+        <FactsStrip config={config} />
+        <HowItWorks config={config} />
+
+        <section id="hub" className="hub" ref={hubRef} aria-label="Play, collect and browse">
+          <div className="hub-head">
+            <span className="kicker">Play, collect and browse</span>
+            <span className="hub-head-note">Switch tabs any time. The game keeps your place.</span>
+          </div>
+          <div className="hub-tabs" role="tablist" aria-label="Features">
+            {HUB_TABS.map((item, index) => {
+              const selected = tab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="tab"
+                  id={`tab-${item.key}`}
+                  aria-selected={selected}
+                  aria-controls={`panel-${item.key}`}
+                  tabIndex={selected ? 0 : -1}
+                  className={`hub-tab ${selected ? 'is-active' : ''}`}
+                  onClick={() => selectTab(item.key)}
+                  onKeyDown={(event) => onTabKeyDown(event, index)}
+                >
+                  <span className="hub-tab-top">
+                    <span className="hub-tab-label">{item.label}</span>
+                    <span className="hub-tab-badge">{tabBadge(item.key)}</span>
+                  </span>
+                  <span className="hub-tab-hint">{item.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            id="panel-game"
+            className="hub-panel"
+            role="tabpanel"
+            aria-labelledby="tab-game"
+            hidden={tab !== 'game'}
+          >
+            <StickerFlick
+              tokens={tokens}
+              ownedIds={ownedIds}
+              spotlightId={spotlightId}
+              mastery={mastery}
+              onCardXp={handleCardXp}
+              playRequest={playRequest}
+            />
+          </div>
+          <div
+            id="panel-book"
+            className="hub-panel"
+            role="tabpanel"
+            aria-labelledby="tab-book"
+            hidden={tab !== 'book'}
+          >
+            <StickerBook tokens={tokens} ownedIds={ownedIds} mastery={mastery} onSelect={openModal} />
+          </div>
+          <div
+            id="panel-paldex"
+            className="hub-panel"
+            role="tabpanel"
+            aria-labelledby="tab-paldex"
+            hidden={tab !== 'paldex'}
+          >
+            <PalDex
+              tokens={tokens}
+              mintedMap={mintedMap}
+              state={state}
+              filter={filter}
+              hangoutFilter={hangoutFilter}
+              holoOnly={holoOnly}
+              onFilterChange={handleFilter}
+              onHangoutChange={handleHangoutFilter}
+              onHoloToggle={toggleHolo}
+              onResetFilters={resetFilters}
+              onRandom={openRandom}
+              visibleCount={visibleCount}
+              onShowMore={() => setVisibleCount((count) => count + PAGE_SIZE)}
+              onSelect={openModal}
+            />
+          </div>
+          <div
+            id="panel-powers"
+            className="hub-panel"
+            role="tabpanel"
+            aria-labelledby="tab-powers"
+            hidden={tab !== 'powers'}
+          >
+            <CardPowers />
+          </div>
+        </section>
+      </main>
+
+      <Footer config={config} />
+
+      {selectedToken && (
+        <PalModal
+          token={selectedToken}
+          record={selectedRecord}
+          owned={ownedSet.has(selectedToken.id)}
+          mastery={mastery}
+          state={state}
+          config={config}
+          mode={mode}
+          address={address}
+          connecting={connecting}
+          balanceLoading={balance.loading}
+          insufficient={insufficient}
+          mintBusy={mintBusy}
+          urlTooLong={urlTooLong}
+          assetUrlBytes={assetUrlBytes}
+          maxUrlBytes={maxUrlBytes}
+          onClose={closeModal}
+          onMint={() => {
+            closeModal();
+            handleMint();
+          }}
+          onConnect={() => {
+            handleConnect().catch(() => {});
+          }}
+          onTryDemo={() => {
+            closeModal();
+            switchMode('demo');
+          }}
+          onPlay={playCard}
+        />
+      )}
+
+      {toast && (
+        <div className={`toast toast-${toast.type}`} role="status">
+          <span className="toast-dot" aria-hidden="true" />
+          <div className="toast-copy">
+            <span>{toast.message}</span>
+            {toast.record?.assetId && (
+              <a href={`${config.network.explorerBase}/asset/${toast.record.assetId}`} target="_blank" rel="noreferrer">
+                View on explorer <ArrowIcon size={11} />
+              </a>
+            )}
+          </div>
+          <button type="button" className="toast-close" onClick={() => setToast(null)} aria-label="Dismiss message">✕</button>
+        </div>
+      )}
+    </div>
+  );
+}
+

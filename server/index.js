@@ -1,0 +1,313 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import express from 'express';
+import { createAlgod, getAccountAssets, getAccountSummary, isValidAddress, friendlyNodeError } from './algorand.js';
+import { Collection, TOTAL_SUPPLY } from './collection.js';
+import { loadConfig, ROOT } from './config.js';
+import { AppError, errorPayload } from './errors.js';
+import { createMinter } from './mint.js';
+import { createStore, createUpstashRemote } from './store.js';
+
+const REAL_MINT_COST_MICRO = 101000; // 0.1 ALGO min-balance lock + 0.001 ALGO fee
+
+/** Accept only a bare http(s) origin, for example https://nugz.example.com. */
+function normalizeOrigin(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const parsed = new URL(value.trim());
+    if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.pathname !== '/' && parsed.pathname !== '') return null;
+    if (parsed.search || parsed.hash) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function originFromReferer(value) {
+  if (!value) return null;
+  try {
+    return normalizeOrigin(new URL(String(value)).origin);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Public origin for NFT links. Priority:
+ *   1. PUBLIC_BASE_URL (operator-controlled)
+ *   2. origin sent by the browser (handles reverse proxies and previews)
+ *   3. browser Origin / Referer headers
+ *   4. request host headers
+ */
+function requestBaseUrl(req, config, suppliedBase) {
+  if (config.publicBaseUrl) return config.publicBaseUrl;
+  const supplied = normalizeOrigin(suppliedBase);
+  if (supplied) return supplied;
+  const fromOrigin = normalizeOrigin(req.headers.origin);
+  if (fromOrigin) return fromOrigin;
+  const fromReferer = originFromReferer(req.headers.referer);
+  if (fromReferer) return fromReferer;
+
+  const first = (value) => String(value || '').split(',')[0].trim();
+  const proto = first(req.headers['x-forwarded-proto']) || req.protocol || 'https';
+  const host = first(req.headers['x-forwarded-host']) || req.get('host');
+  if (!host) throw new AppError(500, 'Cannot determine the public URL of this app.', 'NO_HOST');
+  const base = `${proto}://${host}`.replace(/\/+$/, '');
+  const normalized = normalizeOrigin(base);
+  if (!normalized) throw new AppError(500, 'Cannot determine the public URL of this app.', 'NO_HOST');
+  return normalized;
+}
+
+export function createApp({ config, collection, minter, algod }) {
+  const app = express();
+  // Remember the public origin that the browser reports when PUBLIC_BASE_URL
+  // is not set. The reverse proxy may rewrite Host to an internal address.
+  let learnedBaseUrl = null;
+  const distDir = path.join(config.root || ROOT, 'dist');
+  app.disable('x-powered-by');
+  app.set('trust proxy', true);
+  app.use(express.json({ limit: '256kb' }));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // ----- public API -----
+  app.get('/api/config', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!config.publicBaseUrl) {
+      const hinted = normalizeOrigin(String(req.query.base || ''));
+      if (hinted) learnedBaseUrl = hinted;
+    }
+    res.json({
+      network: {
+        key: config.network.key,
+        label: config.network.label,
+        chainId: config.network.chainId,
+        explorerBase: config.network.explorerBase,
+        faucetUrl: config.network.faucetUrl,
+      },
+      total: collection.total,
+      mintCostMicroAlgos: String(REAL_MINT_COST_MICRO),
+      requiredSpendableMicroAlgos: String(REAL_MINT_COST_MICRO),
+      demoEnabled: config.demoEnabled,
+      publicBaseUrl: config.publicBaseUrl || null,
+      metadataBase: config.publicBaseUrl || learnedBaseUrl || null,
+      assetUrlMaxBytes: 96,
+      collection: {
+        name: collection.data.name,
+        unitName: collection.data.unitName,
+        total: collection.total,
+        width: collection.data.width,
+        height: collection.data.height,
+      },
+    });
+  });
+
+  app.get('/api/collection', (req, res) => {
+    res.set('Cache-Control', 'public, max-age=300');
+    res.json({
+      ...collection.summary(),
+      tokens: collection.publicTokens(),
+    });
+  });
+
+  app.get('/api/state', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const mode = req.query.mode === 'demo' ? 'demo' : 'real';
+    res.json(await minter.getState(mode));
+  });
+
+  app.post('/api/mint/prepare', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const mode = body.mode === 'demo' ? 'demo' : 'real';
+    const baseUrl = requestBaseUrl(req, config, body.baseUrl);
+    if (!config.publicBaseUrl) learnedBaseUrl = baseUrl;
+    res.json(await minter.prepare({ mode, address: body.address, baseUrl }));
+  });
+
+  app.post('/api/mint/submit', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const mode = body.mode === 'demo' ? 'demo' : 'real';
+    res.json(await minter.submit({ mode, attemptId: body.attemptId, signedTxn: body.signedTxn }));
+  });
+
+  app.post('/api/mint/cancel', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const mode = body.mode === 'demo' ? 'demo' : 'real';
+    res.json(await minter.cancel({ mode, attemptId: body.attemptId }));
+  });
+
+  app.post('/api/demo/reset', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ state: await minter.resetDemo() });
+  });
+
+  app.get('/api/account/:address', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const address = String(req.params.address || '').trim();
+    if (!isValidAddress(address)) {
+      throw new AppError(400, 'That is not a valid Algorand address.', 'BAD_ADDRESS');
+    }
+    try {
+      res.json(await getAccountSummary(algod, address));
+    } catch (err) {
+      throw new AppError(
+        502,
+        `Could not read the wallet balance from the Algorand node: ${friendlyNodeError(err)}`,
+        'NODE_UNAVAILABLE'
+      );
+    }
+  });
+
+  // Cards the wallet really holds on chain, so game perks follow the NFT
+  // after a transfer. Only minted Toke Pal asset ids count.
+  app.get('/api/holdings/:address', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const address = String(req.params.address || '').trim();
+    if (!isValidAddress(address)) {
+      throw new AppError(400, 'That is not a valid Algorand address.', 'BAD_ADDRESS');
+    }
+    let assetIds;
+    try {
+      assetIds = await getAccountAssets(algod, address);
+    } catch (err) {
+      throw new AppError(
+        502,
+        `Could not read the wallet assets from the Algorand node: ${friendlyNodeError(err)}`,
+        'NODE_UNAVAILABLE'
+      );
+    }
+    res.json(await minter.holdingsFor(address, assetIds));
+  });
+
+  // ----- NFT media and ARC-3 metadata (the URLs stored in each ASA) -----
+  app.get('/a/:file', (req, res) => {
+    const match = /^(\d{1,3})\.png$/.exec(String(req.params.file));
+    const id = match ? Number(match[1]) : 0;
+    if (!id || id > collection.total || !collection.getToken(id)) {
+      throw new AppError(404, 'Piece not found.', 'NOT_FOUND');
+    }
+    const file = path.join(collection.artDir, `${String(id).padStart(3, '0')}.png`);
+    if (!fs.existsSync(file)) {
+      throw new AppError(404, 'Art file not found. Run: npm run generate', 'ART_MISSING');
+    }
+    // Versioned URLs (?v=<art hash>) can stay cached for a year. The bare URL
+    // used in ARC-3 metadata revalidates, so rebuilt card art is never stuck.
+    res.set(
+      'Cache-Control',
+      req.query.v ? 'public, max-age=31536000, immutable' : 'public, max-age=300'
+    );
+    res.set('Access-Control-Allow-Origin', '*');
+    res.type('png').sendFile(file);
+  });
+
+  app.get('/m/:file', (req, res) => {
+    const match = /^(\d{1,3})\.json$/.exec(String(req.params.file));
+    const id = match ? Number(match[1]) : 0;
+    const token = id ? collection.getToken(id) : null;
+    if (!token) throw new AppError(404, 'Metadata not found.', 'NOT_FOUND');
+    // A minted (or pending) token always serves the same origin that was
+    // committed in its ASA metadata hash. Other tokens use the public origin.
+    const baseUrl =
+      minter.metadataBaseForToken(id) ||
+      config.publicBaseUrl ||
+      learnedBaseUrl ||
+      requestBaseUrl(req, config);
+    const metadata = collection.buildMetadata(id, baseUrl);
+    const body = Buffer.from(JSON.stringify(metadata), 'utf8');
+    res.set('Cache-Control', 'public, max-age=300');
+    res.set('Access-Control-Allow-Origin', '*');
+    res.type('application/json; charset=utf-8');
+    res.send(body);
+  });
+
+  // ----- 404 for unknown API routes -----
+  app.use('/api', (req, res) => {
+    res.status(404).json({ error: { code: 'NOT_FOUND', message: 'API route not found.' } });
+  });
+
+  // ----- built frontend -----
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+  }
+
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const indexPath = path.join(distDir, 'index.html');
+    if (!fs.existsSync(indexPath)) {
+      return res
+        .status(503)
+        .type('text/plain')
+        .send('The frontend is not built yet. Run "npm run build" first.');
+    }
+    res.set('Cache-Control', 'no-cache');
+    res.sendFile(indexPath);
+  });
+
+  // ----- errors -----
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err?.type === 'entity.parse.failed' || err?.type === 'entity.too.large') {
+      return res.status(400).json({ error: { code: 'BAD_JSON', message: 'The request body is not valid JSON.' } });
+    }
+    const { status, body } = errorPayload(err);
+    if (status >= 500 && process.env.SUPPRESS_ERROR_LOGS !== '1') {
+      console.error('[error]', req.method, req.originalUrl, err);
+    }
+    res.status(status).json(body);
+  });
+
+  return app;
+}
+
+export async function buildRuntime({ env = process.env, stateFile } = {}) {
+  const config = loadConfig(env);
+  if (stateFile) config.dataFile = stateFile;
+  const collection = new Collection();
+  const algod = createAlgod(config.network);
+  const { url, token, key } = config.upstash;
+  if (Boolean(url) !== Boolean(token)) {
+    throw new Error('Set both UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN, or neither.');
+  }
+  const remote = url && token ? createUpstashRemote({ url, token, key }) : null;
+  const store = await createStore(config.dataFile, { remote });
+  const minter = createMinter({
+    store,
+    collection,
+    network: config.network,
+    algod,
+    demoEnabled: config.demoEnabled,
+  });
+  const app = createApp({ config, collection, minter, algod });
+  return { config, collection, algod, store, minter, app };
+}
+
+function loadDotEnvIfPresent() {
+  const envFile = path.join(ROOT, '.env');
+  if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envFile);
+  }
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  loadDotEnvIfPresent();
+  const runtime = await buildRuntime();
+  const { config, app, store } = runtime;
+  app.listen(config.port, '0.0.0.0', () => {
+    console.log(`Toke Pals minter running at http://localhost:${config.port}`);
+    console.log(`Network: ${config.network.label} (${config.network.algodServer})`);
+    console.log(
+      `Demo mode: ${config.demoEnabled ? 'on' : 'off'} | Ledger: ${store.remote ? 'online (Upstash)' : config.dataFile}`
+    );
+  });
+}

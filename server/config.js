@@ -1,0 +1,79 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+export const NETWORKS = {
+  testnet: {
+    key: 'testnet',
+    label: 'TestNet',
+    chainId: 416002,
+    algodServer: 'https://testnet-api.algonode.cloud',
+    algodPort: 443,
+    explorerBase: 'https://lora.algokit.io/testnet',
+    faucetUrl: 'https://bank.testnet.algorand.network/',
+  },
+  mainnet: {
+    key: 'mainnet',
+    label: 'MainNet',
+    chainId: 416001,
+    algodServer: 'https://mainnet-api.algonode.cloud',
+    algodPort: 443,
+    explorerBase: 'https://lora.algokit.io/mainnet',
+    faucetUrl: null,
+  },
+};
+
+function cleanUrl(value) {
+  if (!value) return '';
+  return String(value).trim().replace(/\/+$/, '');
+}
+
+export function loadConfig(env = process.env) {
+  const networkKey = String(env.ALGORAND_NETWORK || 'testnet').trim().toLowerCase();
+  const base = NETWORKS[networkKey];
+  if (!base) {
+    throw new Error(`ALGORAND_NETWORK must be "testnet" or "mainnet" (got "${networkKey}")`);
+  }
+
+  const customServer = cleanUrl(env.ALGOD_SERVER);
+  const algodServer = customServer || base.algodServer;
+  let defaultPort = base.algodPort;
+  try {
+    const parsed = new URL(algodServer);
+    if (customServer) {
+      defaultPort = parsed.port ? Number(parsed.port) : parsed.protocol === 'http:' ? 80 : 443;
+    }
+  } catch {
+    throw new Error(`ALGOD_SERVER is not a valid URL: ${algodServer}`);
+  }
+
+  const port = Number(env.PORT || 3000);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`PORT must be a valid port number (got "${env.PORT}")`);
+  }
+
+  const dataFile = env.DATA_FILE
+    ? path.resolve(env.DATA_FILE)
+    : path.join(ROOT, 'data', 'mints.json');
+
+  return {
+    root: ROOT,
+    port,
+    network: {
+      ...base,
+      algodServer,
+      algodPort: env.ALGOD_PORT ? Number(env.ALGOD_PORT) : defaultPort,
+      algodToken: env.ALGOD_TOKEN || '',
+      customNode: Boolean(customServer),
+    },
+    publicBaseUrl: cleanUrl(env.PUBLIC_BASE_URL),
+    demoEnabled: String(env.DEMO_ENABLED ?? 'true').trim().toLowerCase() !== 'false',
+    upstash: {
+      url: cleanUrl(env.UPSTASH_REDIS_REST_URL),
+      token: String(env.UPSTASH_REDIS_REST_TOKEN || '').trim(),
+      key: String(env.LEDGER_KEY || 'toke-pals:ledger').trim() || 'toke-pals:ledger',
+    },
+    dataFile,
+  };
+}

@@ -1,0 +1,130 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+const EMPTY_STATE = () => ({
+  version: 1,
+  mints: { real: [], demo: [] },
+  attempts: {},
+});
+
+function repairState(raw) {
+  const state = raw && typeof raw === 'object' ? raw : EMPTY_STATE();
+  state.version ||= 1;
+  state.mints ||= { real: [], demo: [] };
+  state.mints.real ||= [];
+  state.mints.demo ||= [];
+  state.attempts ||= {};
+  return state;
+}
+
+/**
+ * Upstash Redis REST storage for the ledger. The whole ledger is one JSON
+ * document under one key, so a host with a temporary disk (for example a free
+ * Render web service) keeps its mint records across restarts and deploys.
+ */
+export function createUpstashRemote({ url, token, key = 'toke-pals:ledger', fetchImpl = fetch }) {
+  const base = String(url || '').trim().replace(/\/+$/, '');
+  const auth = String(token || '').trim();
+  if (!base || !auth) throw new Error('The online ledger needs both a REST URL and a token.');
+  if (!/^https?:\/\//.test(base)) throw new Error('The online ledger REST URL must start with https://.');
+
+  async function command(args) {
+    const response = await fetchImpl(base, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args),
+    });
+    const text = await response.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* keep json null */
+    }
+    if (!response.ok || !json || json.error) {
+      throw new Error(`Online ledger request failed: ${json?.error || `HTTP ${response.status}`}`);
+    }
+    return json.result;
+  }
+
+  return {
+    async load() {
+      const raw = await command(['GET', key]);
+      return raw ? repairState(JSON.parse(raw)) : null;
+    },
+    async save(state) {
+      await command(['SET', key, JSON.stringify(state)]);
+    },
+  };
+}
+
+/**
+ * Small JSON ledger with a promise queue for exclusive access. Saves are
+ * written to the remote store when one is given (and retried briefly), or to
+ * a local file otherwise.
+ */
+export async function createStore(file, { remote = null } = {}) {
+  let state;
+  if (remote) {
+    state = await remote.load();
+    if (!state) {
+      state = EMPTY_STATE();
+      await remote.save(state);
+    }
+  } else {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (fs.existsSync(file)) {
+      state = repairState(JSON.parse(fs.readFileSync(file, 'utf8')));
+    } else {
+      state = EMPTY_STATE();
+      persistFile();
+    }
+  }
+
+  let tail = Promise.resolve();
+
+  function persistFile() {
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmp, file);
+  }
+
+  async function persist() {
+    if (!remote) {
+      persistFile();
+      return;
+    }
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await remote.save(state);
+        return;
+      } catch (err) {
+        lastError = err;
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError;
+  }
+
+  function withLock(task) {
+    const run = tail.then(task, task);
+    tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  return {
+    file: remote ? null : file,
+    remote: Boolean(remote),
+    get state() {
+      return state;
+    },
+    withLock,
+    save: persist,
+  };
+}

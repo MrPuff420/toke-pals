@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: toke-pals
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    envVars:
+      - key: ALGORAND_NETWORK
+        value: testnet
+      - key: DEMO_ENABLED
+        value: "true"
+      - key: PUBLIC_BASE_URL
+        value: https://mint.tokelandia.xyz
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
