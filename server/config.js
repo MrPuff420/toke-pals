@@ -12,6 +12,7 @@ export const NETWORKS = {
     algodPort: 443,
     explorerBase: 'https://lora.algokit.io/testnet',
     faucetUrl: 'https://bank.testnet.algorand.network/',
+    seedAssetId: 781825618,
   },
   mainnet: {
     key: 'mainnet',
@@ -21,6 +22,7 @@ export const NETWORKS = {
     algodPort: 443,
     explorerBase: 'https://lora.algokit.io/mainnet',
     faucetUrl: null,
+    seedAssetId: 1262355871,
   },
 };
 
@@ -37,6 +39,16 @@ function parsePrice(value) {
     throw new Error(`SALE_PRICE_MICRO_ALGOS must be a positive whole number of microAlgos (got "${value}").`);
   }
   return price;
+}
+
+/** Positive whole number from env, with a default. */
+function parsePositiveInt(value, fallback, name) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive whole number (got "${value}").`);
+  }
+  return parsed;
 }
 
 export function loadConfig(env = process.env) {
@@ -81,6 +93,14 @@ export function loadConfig(env = process.env) {
     demoEnabled: String(env.DEMO_ENABLED ?? 'true').trim().toLowerCase() !== 'false',
     treasuryMnemonic: String(env.TREASURY_MNEMONIC || '').trim(),
     salePriceMicroAlgos: parsePrice(env.SALE_PRICE_MICRO_ALGOS),
+    // Seed token: 1 game seed = 1 seed token. A withdrawal needs at least
+    // seedClaimThreshold unclaimed seeds. Default asset per network:
+    // TestNet 781825618, MainNet 1262355871.
+    seedAssetId: parsePositiveInt(env.SEED_ASSET_ID, base.seedAssetId, 'SEED_ASSET_ID'),
+    seedClaimThreshold: parsePositiveInt(env.SEED_CLAIM_THRESHOLD, 100, 'SEED_CLAIM_THRESHOLD'),
+    // Seed reports per wallet: a burst, then a steady refill per minute.
+    seedRateBurst: parsePositiveInt(env.SEED_RATE_BURST, 10, 'SEED_RATE_BURST'),
+    seedRatePerMinute: parsePositiveInt(env.SEED_RATE_PER_MINUTE, 15, 'SEED_RATE_PER_MINUTE'),
     upstash: {
       url: cleanUrl(env.UPSTASH_REDIS_REST_URL),
       token: String(env.UPSTASH_REDIS_REST_TOKEN || '').trim(),

@@ -62,8 +62,8 @@ export function playSound(name, arg = 0) {
       case 'sticky':
         tone(ctx, { from: 240, to: 80, dur: 0.16, type: 'sine', gain: 0.07 });
         break;
-      case 'cookie': {
-        // Each cookie in a combo plays a higher note.
+      case 'seed': {
+        // Each seed in a combo plays a higher note.
         const f = 520 + Math.min(arg, 6) * 80;
         tone(ctx, { from: f, dur: 0.09, type: 'triangle', gain: 0.07 });
         tone(ctx, { from: f * 1.5, dur: 0.07, type: 'triangle', gain: 0.03, at: 0.04 });

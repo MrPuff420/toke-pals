@@ -161,7 +161,7 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, onSel
             <span className="label">Gold stickers · 7 cards each</span>
             <span className="set-panel-note">
               All 7 strains of one pal in one hangout. Any card from a gold set gets +2 points per
-              cookie in play.
+              seed in play.
             </span>
           </div>
           <div className="gold-grid">

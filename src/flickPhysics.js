@@ -9,7 +9,7 @@
 export const LOGICAL_W = 960;
 export const ARENA_PAD = 26;
 export const PAL_R = 32;
-export const COOKIE_R = 17;
+export const SEED_R = 17;
 export const GOLDEN_R = 21;
 export const BOWL_R = 54;
 export const FRICTION = 600; // px/s^2 of steady slow-down
@@ -30,7 +30,7 @@ export const LATE_BUDGET_EXTRA = 1; // late stages: flicks allowed = par + 1
 export const LATE_STAGE = 7; // stage 7 and up are late stages (1-based)
 export const COMBO_CAP = 6;
 
-/** Trick points: bank shots, bumpers, spinners, warps. Golden cookie is a 3x cookie. */
+/** Trick points: bank shots, bumpers, spinners, warps. Golden seed is a 3x seed. */
 export const TRICK = { bank: 5, bumper: 10, spinner: 15, warp: 10, golden: 3 };
 
 /**
@@ -39,11 +39,11 @@ export const TRICK = { bank: 5, bumper: 10, spinner: 15, warp: 10, golden: 3 };
  */
 export const SIGNATURE_MOVES = {
   budling: { name: 'Frost Nap', blurb: '+1 flick' },
-  'doobie-dog': { name: 'Tail Chase', blurb: 'next flick grabs cookies from farther away' },
+  'doobie-dog': { name: 'Tail Chase', blurb: 'next flick grabs seeds from farther away' },
   'bong-buddy': { name: 'Glass Glint', blurb: 'wider snack bowl this stage' },
   'gummy-bear': { name: 'Jelly Squish', blurb: 'next flick ignores sticky syrup' },
   'pizza-pal': { name: 'Cheese Pull', blurb: 'the bowl pulls your pal in on the next flick' },
-  shroomie: { name: 'Glow Nap', blurb: 'next flick cookies give 2× points' },
+  shroomie: { name: 'Glow Nap', blurb: 'next flick seeds give 2× points' },
   'blunt-buddy': { name: 'Wrap Roll', blurb: 'next flick keeps full speed off walls' },
   'munchies-mug': { name: 'Cocoa Splash', blurb: 'stage points ×1.5 for the rest of this stage' },
   'puff-cloud': { name: 'Soft Rain', blurb: 'combo cap rises to ×8 this stage' },
@@ -121,7 +121,7 @@ const THEMES = {
  * boosts:  [x, y, directionDegrees, length]  (0 = right, 90 = down, -90 = up)
  * sticky:  [x, y, radius]  (syrup puddles that kill your speed)
  * portals: [[x, y], [x, y]]  (two linked warp rings)
- * golden:  [x, y]  (a golden cookie worth 3x)
+ * golden:  [x, y]  (a golden seed worth 3x)
  */
 export const HOLES = [
   {
@@ -133,7 +133,7 @@ export const HOLES = [
     pal: [0.16, 0.78],
     bowl: [0.82, 0.24],
     bumpers: [],
-    cookies: [[0.38, 0.62], [0.55, 0.46], [0.69, 0.33]],
+    seeds: [[0.38, 0.62], [0.55, 0.46], [0.69, 0.33]],
   },
   {
     name: 'Pillow Pit',
@@ -145,7 +145,7 @@ export const HOLES = [
     bowl: [0.86, 0.28],
     bumpers: [[0.52, 0.2, 38]],
     boosts: [[0.42, 0.58, -18, 130]],
-    cookies: [[0.26, 0.56], [0.4, 0.56], [0.58, 0.46], [0.72, 0.36]],
+    seeds: [[0.26, 0.56], [0.4, 0.56], [0.58, 0.46], [0.72, 0.36]],
     golden: [0.82, 0.76],
   },
   {
@@ -157,7 +157,7 @@ export const HOLES = [
     pal: [0.5, 0.8],
     bowl: [0.84, 0.16],
     bumpers: [[0.62, 0.5, 46]],
-    cookies: [[0.5, 0.55], [0.7, 0.34]],
+    seeds: [[0.5, 0.55], [0.7, 0.34]],
   },
   {
     name: 'High Score',
@@ -168,7 +168,7 @@ export const HOLES = [
     pal: [0.12, 0.82],
     bowl: [0.88, 0.16],
     bumpers: [[0.42, 0.62, 40, 'spin'], [0.68, 0.66, 34, 'spin'], [0.52, 0.36, 36]],
-    cookies: [[0.28, 0.66], [0.5, 0.52], [0.68, 0.4], [0.78, 0.26]],
+    seeds: [[0.28, 0.66], [0.5, 0.52], [0.68, 0.4], [0.78, 0.26]],
     golden: [0.2, 0.24],
   },
   {
@@ -180,7 +180,7 @@ export const HOLES = [
     pal: [0.2, 0.8],
     bowl: [0.8, 0.18],
     bumpers: [[0.4, 0.36, 46], [0.6, 0.36, 46]],
-    cookies: [[0.5, 0.56], [0.33, 0.68], [0.67, 0.64]],
+    seeds: [[0.5, 0.56], [0.33, 0.68], [0.67, 0.64]],
   },
   {
     name: 'Low Tide',
@@ -192,7 +192,7 @@ export const HOLES = [
     bowl: [0.14, 0.18],
     bumpers: [[0.72, 0.36, 42]],
     sticky: [[0.4, 0.6, 60], [0.52, 0.34, 52]],
-    cookies: [[0.26, 0.7], [0.14, 0.48], [0.24, 0.28]],
+    seeds: [[0.26, 0.7], [0.14, 0.48], [0.24, 0.28]],
     golden: [0.86, 0.8],
   },
   {
@@ -204,7 +204,7 @@ export const HOLES = [
     pal: [0.82, 0.78],
     bowl: [0.16, 0.2],
     bumpers: [[0.5, 0.5, 52], [0.3, 0.64, 36]],
-    cookies: [[0.66, 0.64], [0.47, 0.3], [0.27, 0.35]],
+    seeds: [[0.66, 0.64], [0.47, 0.3], [0.27, 0.35]],
   },
   {
     name: 'Rabbit Hole',
@@ -216,7 +216,7 @@ export const HOLES = [
     bowl: [0.88, 0.18],
     bumpers: [[0.6, 0.66, 38]],
     portals: [[0.36, 0.7], [0.68, 0.3]],
-    cookies: [[0.24, 0.74], [0.52, 0.5], [0.78, 0.26]],
+    seeds: [[0.24, 0.74], [0.52, 0.5], [0.78, 0.26]],
     golden: [0.9, 0.84],
   },
   {
@@ -229,7 +229,7 @@ export const HOLES = [
     bowl: [0.52, 0.44],
     bumpers: [[0.3, 0.22, 36], [0.78, 0.2, 38, 'spin'], [0.84, 0.72, 40], [0.52, 0.86, 34]],
     sticky: [[0.32, 0.62, 46], [0.66, 0.28, 40]],
-    cookies: [[0.32, 0.62], [0.66, 0.28], [0.72, 0.56]],
+    seeds: [[0.32, 0.62], [0.66, 0.28], [0.72, 0.56]],
   },
   {
     name: 'Warp Drive',
@@ -243,7 +243,7 @@ export const HOLES = [
     portals: [[0.36, 0.28], [0.66, 0.7]],
     boosts: [[0.5, 0.86, 0, 120]],
     sticky: [[0.82, 0.6, 44], [0.24, 0.56, 40]],
-    cookies: [[0.2, 0.26], [0.28, 0.3], [0.42, 0.72], [0.76, 0.8]],
+    seeds: [[0.2, 0.26], [0.28, 0.3], [0.42, 0.72], [0.76, 0.8]],
     golden: [0.2, 0.84],
   },
   {
@@ -256,7 +256,7 @@ export const HOLES = [
     bowl: [0.5, 16 / 100],
     bumpers: [[0.34, 0.52, 42], [0.66, 0.52, 42], [0.5, 0.7, 30], [0.16, 0.32, 34, 'spin'], [0.84, 0.32, 34, 'spin']],
     sticky: [[0.2, 0.68, 40], [0.8, 0.68, 40]],
-    cookies: [[0.2, 0.68], [0.8, 0.68], [0.5, 0.36]],
+    seeds: [[0.2, 0.68], [0.8, 0.68], [0.5, 0.36]],
   },
   {
     name: 'Final Flick',
@@ -269,7 +269,7 @@ export const HOLES = [
     bumpers: [[0.5, 0.7, 30], [0.3, 0.44, 40, 'spin'], [0.7, 0.44, 40, 'spin'], [0.3, 0.2, 32, 'spin'], [0.7, 0.2, 32, 'spin']],
     sticky: [[0.5, 0.32, 50], [0.5, 0.52, 40]],
     boosts: [[0.08, 0.64, -90, 120], [0.92, 0.64, -90, 120]],
-    cookies: [[0.34, 0.78], [0.12, 0.56], [0.2, 0.3], [0.8, 0.3]],
+    seeds: [[0.34, 0.78], [0.12, 0.56], [0.2, 0.3], [0.8, 0.3]],
     golden: [0.86, 0.84],
   },
 ];
@@ -281,7 +281,7 @@ for (const hole of HOLES) {
 /**
  * Strain twists: each of the seven strains changes one rule of the flick.
  * Fields: power (flick speed), friction, wall (wall bounce), bumper (bumper
- * bounce), cookieBonus (extra points per cookie), bowlPlus (bowl grab radius).
+ * bounce), seedBonus (extra points per seed), bowlPlus (bowl grab radius).
  */
 export const STRAIN_TWISTS = {
   'Green Kush': {
@@ -296,8 +296,8 @@ export const STRAIN_TWISTS = {
   },
   'Golden Diesel': {
     twist: 'Golden Touch',
-    blurb: 'every cookie gives +3 points',
-    cookieBonus: 3,
+    blurb: 'every seed gives +3 points',
+    seedBonus: 3,
   },
   'Blue Dream': {
     twist: 'Cool Bounce',
@@ -331,12 +331,12 @@ export const PAL_SLUGS = [
   'shroomie', 'blunt-buddy', 'munchies-mug', 'puff-cloud', 'lil-lighter',
 ];
 
-/** Card stats: Zoomies scales flick speed, Munchies sets cookie points. */
+/** Card stats: Zoomies scales flick speed, Munchies sets seed points. */
 export function powerForZoomies(zoomies) {
   return 1 + 0.05 * (zoomies - 5); // 2 -> 0.85x, 10 -> 1.25x
 }
 
-export function cookiePointsForMunchies(munchies) {
+export function seedPointsForMunchies(munchies) {
   return 5 + munchies; // 2 -> 7, 10 -> 15
 }
 
@@ -350,7 +350,7 @@ export function arenaFor(viewH) {
   return { x: ARENA_PAD, y: ARENA_PAD, w: LOGICAL_W - ARENA_PAD * 2, h: viewH - ARENA_PAD * 2 };
 }
 
-/** Place one stage's pal, bowl, gadgets and cookies for the given arena size. */
+/** Place one stage's pal, bowl, gadgets and seeds for the given arena size. */
 export function layoutHole(holeIndex, arena) {
   const hole = HOLES[holeIndex];
   const at = ([nx, ny]) => ({ x: arena.x + nx * arena.w, y: arena.y + ny * arena.h });
@@ -358,7 +358,7 @@ export function layoutHole(holeIndex, arena) {
     pal: at(hole.pal),
     bowl: at(hole.bowl),
     bumpers: hole.bumpers.map(([nx, ny, r, kind]) => ({ ...at([nx, ny]), r, kind: kind || 'bump' })),
-    cookies: hole.cookies.map((c) => ({ ...at(c), taken: false })),
+    seeds: hole.seeds.map((c) => ({ ...at(c), taken: false })),
     golden: hole.golden ? { ...at(hole.golden), taken: false } : null,
     boosts: (hole.boosts || []).map(([nx, ny, deg, len]) => {
       const angle = (deg * Math.PI) / 180;
@@ -389,24 +389,24 @@ export function starsFor(flicks, par) {
 
 /**
  * Advance a sliding pal by dt seconds. Mutates pal {x, y, vx, vy} and the
- * one-use flags on layout gadgets (cookies, golden, boosts, portals).
+ * one-use flags on layout gadgets (seeds, golden, boosts, portals).
  * `twist` is an optional strain twist from STRAIN_TWISTS.
  * `mods` is an optional signature-move set: ignoreSticky, wallBounce,
- * bowlPlus, cookieGrab and bowlPull.
+ * bowlPlus, seedGrab and bowlPull.
  * Returns events for this step:
- *   bounces: [{x, y, kind}]   cookies: [...]   golden: cookie | null
+ *   bounces: [{x, y, kind}]   seeds: [...]   golden: seed | null
  *   boosts: [{x, y}]   sticky: bool   warps: [{from, to}]
  *   cleared: bool   stopped: bool
  */
 export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
   const events = {
-    bounces: [], cookies: [], golden: null, boosts: [], sticky: false, warps: [], cleared: false, stopped: false,
+    bounces: [], seeds: [], golden: null, boosts: [], sticky: false, warps: [], cleared: false, stopped: false,
   };
   const friction = FRICTION * (twist?.friction ?? 1);
   const wallBounce = mods?.wallBounce ?? twist?.wall ?? WALL_BOUNCE;
   const bumperBounce = twist?.bumper ?? BUMPER_BOUNCE;
   const bowlR = BOWL_R + (twist?.bowlPlus ?? 0) + (mods?.bowlPlus ?? 0);
-  const cookieGrab = mods?.cookieGrab ?? 0;
+  const seedGrab = mods?.seedGrab ?? 0;
   const bowlPull = mods?.bowlPull ?? 0;
   const ignoreSticky = Boolean(mods?.ignoreSticky);
   const subs = 2;
@@ -525,16 +525,16 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
       }
     }
 
-    // Cookies are picked up on contact.
-    for (const c of layout.cookies) {
+    // Seeds are picked up on contact.
+    for (const c of layout.seeds) {
       if (c.taken) continue;
-      if (Math.hypot(c.x - pal.x, c.y - pal.y) < PAL_R * 0.8 + COOKIE_R + cookieGrab) {
+      if (Math.hypot(c.x - pal.x, c.y - pal.y) < PAL_R * 0.8 + SEED_R + seedGrab) {
         c.taken = true;
-        events.cookies.push(c);
+        events.seeds.push(c);
       }
     }
     if (layout.golden && !layout.golden.taken) {
-      if (Math.hypot(layout.golden.x - pal.x, layout.golden.y - pal.y) < PAL_R * 0.8 + GOLDEN_R + cookieGrab) {
+      if (Math.hypot(layout.golden.x - pal.x, layout.golden.y - pal.y) < PAL_R * 0.8 + GOLDEN_R + seedGrab) {
         layout.golden.taken = true;
         events.golden = layout.golden;
       }

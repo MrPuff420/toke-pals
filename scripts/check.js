@@ -19,6 +19,7 @@ import algosdk from 'algosdk';
 import { buildRuntime } from '../server/index.js';
 import { verifySignedTxn } from '../server/algorand.js';
 import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
+import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createStore, createUpstashRemote } from '../server/store.js';
 import { PAL_SLUGS, SIGNATURE_MOVES, signatureMoveFor, stepPal } from '../src/flickPhysics.js';
@@ -43,6 +44,10 @@ const cleanEnv = {
   UPSTASH_REDIS_REST_TOKEN: '',
   TREASURY_MNEMONIC: mnemonic,
   SALE_PRICE_MICRO_ALGOS: '',
+  SEED_ASSET_ID: '',
+  SEED_CLAIM_THRESHOLD: '',
+  SEED_RATE_BURST: '',
+  SEED_RATE_PER_MINUTE: '',
   ALGOD_SERVER: '',
   ALGOD_TOKEN: '',
   ALGOD_PORT: '',
@@ -123,6 +128,7 @@ try {
   assert.equal(configRes.json.network.key, 'testnet');
   assert.equal(configRes.json.mintCostMicroAlgos, String(PRICE));
   assert.equal(configRes.json.requiredSpendableMicroAlgos, String(PRICE + 100000 + 2000));
+  assert.deepEqual(configRes.json.seeds, { assetId: '781825618', threshold: 100 });
   assert.deepEqual(configRes.json.sale, {
     priceMicroAlgos: PRICE,
     treasuryAddress: treasury.address,
@@ -162,6 +168,49 @@ try {
   assert.equal(closedPrep.json.error.code, 'NOT_MINTED');
   pass('config, sale status (closed until minted), collection, art and ARC-3 metadata endpoints');
 
+  // 2b. wallet seed profile over HTTP: address check, lifetime count, limits
+  assert.equal((await call('GET', '/api/profile/not-an-address')).status, 400);
+  const emptyProfile = await call('GET', `/api/profile/${buyer}`);
+  assert.equal(emptyProfile.status, 200, JSON.stringify(emptyProfile.json));
+  assert.equal(emptyProfile.json.address, buyer);
+  assert.equal(emptyProfile.json.seeds, 0);
+  assert.equal(emptyProfile.json.threshold, 100);
+  assert.equal(emptyProfile.json.assetId, '781825618');
+  assert.equal(emptyProfile.json.claimable, 0);
+  assert.equal(emptyProfile.json.canClaim, false);
+  assert.equal(emptyProfile.json.nextThreshold, 100);
+  assert.equal(typeof emptyProfile.json.seed.ready, 'boolean');
+  assert.equal((await call('POST', '/api/profile/not-an-address/seeds', { amount: 3 })).status, 400);
+  for (const bad of [0, -2, 1.5, 501, 'ten']) {
+    const res = await call('POST', `/api/profile/${buyer}/seeds`, { amount: bad });
+    assert.equal(res.status, 400, `amount ${bad} rejected`);
+    assert.equal(res.json.error.code, 'BAD_SEED_AMOUNT');
+  }
+  const addedSeeds = await call('POST', `/api/profile/${buyer}/seeds`, { amount: 3 });
+  assert.equal(addedSeeds.status, 200);
+  assert.equal(addedSeeds.json.accepted, 3);
+  assert.equal(addedSeeds.json.limited, false);
+  assert.equal(addedSeeds.json.seeds, 3);
+  assert.equal(addedSeeds.json.earned, 3, '1 seed = 1 token');
+  assert.equal(addedSeeds.json.claimable, 3);
+  assert.equal(addedSeeds.json.canClaim, false);
+  assert.equal(addedSeeds.json.progress, 3);
+  assert.equal((await call('GET', `/api/profile/${buyer}`)).json.seeds, 3);
+  // One wallet gets a 10-seed burst, then nothing until the bucket refills.
+  const burstTry = await call('POST', `/api/profile/${buyer}/seeds`, { amount: 50 });
+  assert.equal(burstTry.status, 200);
+  assert.equal(burstTry.json.accepted, 7, 'only the rest of the 10-seed burst is accepted');
+  assert.equal(burstTry.json.seeds, 10);
+  assert.equal(burstTry.json.limited, true);
+  assert.ok(burstTry.json.retryAfterSeconds >= 1);
+  const tooFast = await call('POST', `/api/profile/${buyer}/seeds`, { amount: 5 });
+  assert.equal(tooFast.status, 429);
+  assert.equal(tooFast.json.error.code, 'SEED_RATE_LIMIT');
+  assert.equal(tooFast.json.error.accepted, 0);
+  assert.ok(tooFast.json.error.retryAfterSeconds >= 1);
+  assert.equal((await call('GET', `/api/profile/${buyer}`)).json.seeds, 10);
+  pass('wallet seed profile: address check, 1:1 count, seed limits, per-wallet rate limit');
+
   // Stub Algorand node: assigns an asset id to each ASA-create txn and confirms.
   const suggested = {
     fee: 1000n,
@@ -175,7 +224,30 @@ try {
   const sent = [];
   const pending = new Map();
   let nextAsset = 800000n;
+  let stubAsset = { exists: true, decimals: 2, name: 'Harvest Seeds testnet', unitName: 'HSed' };
+  const stubHoldings = new Map();
   const stubAlgod = {
+    getAssetByID: (assetId) => ({
+      do: async () => {
+        if (!stubAsset.exists || String(assetId) !== '781825618') {
+          const err = new Error('asset does not exist');
+          err.status = 404;
+          throw err;
+        }
+        return {
+          index: 781825618,
+          params: { decimals: stubAsset.decimals, name: stubAsset.name, unitName: stubAsset.unitName },
+        };
+      },
+    }),
+    accountInformation: (address) => ({
+      do: async () => ({
+        address,
+        amount: 1_000_000n,
+        minBalance: 100_000n,
+        assets: stubHoldings.get(address) || [],
+      }),
+    }),
     getTransactionParams: () => ({ do: async () => suggested }),
     sendRawTransaction: (blobs) => ({
       do: async () => {
@@ -284,6 +356,229 @@ try {
   assert.equal(sent.length, sentBeforeResume, 'a finished collection sends nothing');
   assert.equal(missingTokens(mintStore, 420).length, 0);
   pass('mint-all: 420 ASAs to the treasury in groups of 16 or fewer, registry saved, resume is a no-op');
+
+  // 3b. seed profile and seed token collection (stub node)
+  const sentBeforeSeedTests = sent.length;
+  const seedStore = await createStore(path.join(tempDir, 'seeds.json'));
+  const seedOpts = {
+    store: seedStore,
+    algod: stubAlgod,
+    network: config.network,
+    treasury,
+    assetId: 781825618,
+    threshold: 10,
+    rateBurst: 1000,
+    ratePerMinute: 1000,
+  };
+  const seeds = createSeedKeeper(seedOpts);
+  const holder = buyer;
+  const claimOther = algosdk.generateAccount();
+  stubHoldings.clear();
+  stubAsset = { exists: true, decimals: 2, name: 'Harvest Seeds testnet', unitName: 'HSed' };
+  const seedProfile0 = await seeds.profileFor(holder);
+  assert.equal(seedProfile0.seeds, 0);
+  assert.equal(seedProfile0.threshold, 10);
+  assert.equal(seedProfile0.claimable, 0);
+  assert.equal(seedProfile0.canClaim, false);
+  assert.equal(seedProfile0.nextThreshold, 10);
+  assert.equal(seedProfile0.seed.assetId, '781825618');
+  assert.equal(seedProfile0.seed.exists, true);
+  assert.equal(seedProfile0.seed.decimals, 2);
+  assert.equal(seedProfile0.seed.unitName, 'HSed');
+  assert.equal(seedProfile0.seed.ready, true);
+  await assert.rejects(() => seeds.prepareClaim({ address: holder }), (err) => err.code === 'NOTHING_TO_CLAIM');
+  await seeds.addSeeds(holder, 6);
+  const seedProfileHalf = await seeds.profileFor(holder);
+  assert.equal(seedProfileHalf.seeds, 6);
+  assert.equal(seedProfileHalf.claimable, 6, '1 seed = 1 token');
+  assert.equal(seedProfileHalf.canClaim, false, 'needs 10 seeds to withdraw');
+  await assert.rejects(() => seeds.prepareClaim({ address: holder }), (err) => err.code === 'NOTHING_TO_CLAIM');
+  await seeds.addSeeds(holder, 6);
+  const seedProfile1 = await seeds.profileFor(holder);
+  assert.equal(seedProfile1.seeds, 12);
+  assert.equal(seedProfile1.earned, 12, '1 seed = 1 token');
+  assert.equal(seedProfile1.claimable, 12);
+  assert.equal(seedProfile1.canClaim, true);
+  assert.equal(seedProfile1.progress, 10);
+  assert.equal(seedProfile1.nextThreshold, 10);
+
+  // The treasury must hold the seed token; a first withdrawal needs an opt-in.
+  stubHoldings.set(treasury.address, []);
+  await assert.rejects(() => seeds.prepareClaim({ address: holder }), (err) => err.code === 'SEED_TREASURY_EMPTY');
+  stubHoldings.set(treasury.address, [{ assetId: 781825618n, amount: 5000n }]);
+  const claimPrep = await seeds.prepareClaim({ address: holder });
+  assert.equal(claimPrep.amount, 12, 'withdraws every unclaimed seed, 1 for 1');
+  assert.equal(claimPrep.amountBase, '1200', '12 tokens with 2 decimals is 1200 base units');
+  assert.equal(claimPrep.txns.length, 1, 'holder signs the opt-in only');
+  const claimOptIn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(claimPrep.txns[0], 'base64')));
+  assert.equal(claimOptIn.type, 'axfer');
+  assert.equal(claimOptIn.sender.toString(), holder);
+  assert.equal(claimOptIn.assetTransfer.receiver.toString(), holder);
+  assert.equal(claimOptIn.assetTransfer.amount, 0n);
+  assert.equal(claimOptIn.assetTransfer.assetIndex, 781825618n);
+  const claimAttempt = seedStore.state.seedAttempts[claimPrep.claimId];
+  const claimTransfer = algosdk.decodeUnsignedTransaction(
+    new Uint8Array(Buffer.from(claimAttempt.transferTxn, 'base64'))
+  );
+  assert.equal(claimTransfer.type, 'axfer');
+  assert.equal(claimTransfer.sender.toString(), treasury.address);
+  assert.equal(claimTransfer.assetTransfer.receiver.toString(), holder);
+  assert.equal(claimTransfer.assetTransfer.amount, 1200n);
+  assert.equal(claimTransfer.assetTransfer.assetIndex, 781825618n);
+  assert.equal(
+    Buffer.from(claimOptIn.group).toString('base64'),
+    Buffer.from(claimTransfer.group).toString('base64'),
+    'opt-in and transfer share one group'
+  );
+  await assert.rejects(() => seeds.prepareClaim({ address: holder }), (err) => err.code === 'CLAIM_IN_PROGRESS');
+
+  // Bad signing data leaves the claim pending; a valid opt-in collects the token.
+  await assert.rejects(
+    () => seeds.submitClaim({ claimId: claimPrep.claimId, signedTxns: [] }),
+    (err) => err.code === 'MISSING_SIGNED_TXN'
+  );
+  await assert.rejects(
+    () => seeds.submitClaim({ claimId: claimPrep.claimId, signedTxns: signFor(claimOther, claimPrep.txns) }),
+    (err) => err.code === 'BAD_SIGNATURE'
+  );
+  assert.equal(seedStore.state.seedAttempts[claimPrep.claimId].status, 'pending');
+  const signedClaim = signFor(buyerAccount, claimPrep.txns);
+  const sentBeforeClaim = sent.length;
+  const claimResult = await seeds.submitClaim({ claimId: claimPrep.claimId, signedTxns: signedClaim });
+  assert.equal(sent.length, sentBeforeClaim + 1);
+  const claimSent = sent[sent.length - 1];
+  assert.equal(claimSent.blobs.length, 2, 'opt-in + seed transfer sent as one group');
+  const claimOptInSigned = algosdk.decodeSignedTransaction(new Uint8Array(claimSent.blobs[0]));
+  const claimSeedSigned = algosdk.decodeSignedTransaction(new Uint8Array(claimSent.blobs[1]));
+  assert.equal(claimOptInSigned.txn.sender.toString(), holder);
+  assert.equal(claimSeedSigned.txn.sender.toString(), treasury.address);
+  assert.equal(claimSeedSigned.txn.assetTransfer.receiver.toString(), holder);
+  assert.equal(claimSeedSigned.txn.assetTransfer.amount, 1200n);
+  assert.ok(claimSeedSigned.sig, 'treasury signed the seed transfer');
+  verifySignedTxn(Buffer.from(claimSent.blobs[1]).toString('base64'), {
+    txnId: claimSent.ids[1],
+    address: treasury.address,
+  });
+  assert.equal(claimResult.claim.assetId, '781825618');
+  assert.equal(claimResult.claim.amount, 12);
+  assert.equal(claimResult.claim.txId, claimSeedSigned.txn.txID());
+  assert.equal(claimResult.profile.seeds, 12);
+  assert.equal(claimResult.profile.claimed, 12);
+  assert.equal(claimResult.profile.claimable, 0);
+  assert.equal(claimResult.profile.canClaim, false);
+  assert.equal(claimResult.profile.nextThreshold, 22);
+  assert.equal(claimResult.profile.claims.length, 1);
+  assert.equal(seedStore.state.seedAttempts[claimPrep.claimId], undefined);
+  await assert.rejects(() => seeds.prepareClaim({ address: holder }), (err) => err.code === 'NOTHING_TO_CLAIM');
+
+  // Holder already opted in: no wallet approval, one treasury transfer is sent.
+  await seeds.addSeeds(holder, 10);
+  stubHoldings.set(holder, [{ assetId: 781825618, amount: 10000 }]);
+  const secondPrep = await seeds.prepareClaim({ address: holder });
+  assert.equal(secondPrep.amount, 10);
+  assert.equal(secondPrep.amountBase, '1000');
+  assert.equal(secondPrep.txns.length, 0, 'no opt-in when the holder already holds the seed token');
+  const secondResult = await seeds.submitClaim({ claimId: secondPrep.claimId, signedTxns: [] });
+  const secondBlob = sent[sent.length - 1];
+  assert.equal(secondBlob.blobs.length, 1);
+  assert.equal(
+    algosdk.decodeSignedTransaction(new Uint8Array(secondBlob.blobs[0])).txn.assetTransfer.amount,
+    1000n
+  );
+  assert.equal(secondResult.profile.seeds, 22);
+  assert.equal(secondResult.profile.claimed, 22);
+  assert.equal(secondResult.profile.claimable, 0);
+  assert.equal(secondResult.profile.canClaim, false);
+  assert.equal(secondResult.profile.nextThreshold, 32);
+
+  // Cancel a pending withdrawal, then check missing treasury and missing asset.
+  await seeds.addSeeds(holder, 5);
+  await assert.rejects(() => seeds.prepareClaim({ address: holder }), (err) => err.code === 'NOTHING_TO_CLAIM');
+  await seeds.addSeeds(holder, 5);
+  const seedCancelPrep = await seeds.prepareClaim({ address: holder });
+  assert.equal(seedCancelPrep.amount, 10, '5 + 5 seeds unlocks a 10 token withdrawal');
+  assert.equal((await seeds.cancelClaim({ claimId: seedCancelPrep.claimId })).cancelled, true);
+  assert.equal(seedStore.state.seedAttempts[seedCancelPrep.claimId], undefined);
+  const noTreasury = createSeedKeeper({ ...seedOpts, treasury: null });
+  await assert.rejects(() => noTreasury.prepareClaim({ address: holder }), (err) => err.code === 'TREASURY_MISSING');
+  stubAsset = { exists: false, decimals: 0, name: '', unitName: '' };
+  const noAssetKeeper = createSeedKeeper({ ...seedOpts });
+  await assert.rejects(() => noAssetKeeper.prepareClaim({ address: holder }), (err) => err.code === 'SEED_ASSET_MISSING');
+  const noAssetProfile = await noAssetKeeper.profileFor(holder);
+  assert.equal(noAssetProfile.seed.exists, false);
+  assert.equal(noAssetProfile.seed.ready, false);
+  assert.equal(noAssetProfile.seed.reason, 'SEED_ASSET_MISSING');
+  stubAsset = { exists: true, decimals: 2, name: 'Harvest Seeds testnet', unitName: 'HSed' };
+
+  // Rate limit: a wallet gets a burst, then a slow refill. Reaching 100 seeds
+  // for a withdrawal takes minutes even for a script.
+  let fakeNow = 1_000_000;
+  const rateStore = await createStore(path.join(tempDir, 'seedrate.json'));
+  const rateKeeper = createSeedKeeper({
+    store: rateStore,
+    algod: stubAlgod,
+    network: config.network,
+    treasury,
+    assetId: 781825618,
+    threshold: 10,
+    rateBurst: 15,
+    ratePerMinute: 25,
+    now: () => fakeNow,
+  });
+  const rateAddr = algosdk.generateAccount().addr.toString();
+  const burst = await rateKeeper.addSeeds(rateAddr, 50);
+  assert.equal(burst.accepted, 15, 'a burst accepts the bucket, not the whole request');
+  assert.equal(burst.limited, true);
+  assert.equal(burst.seeds, 15);
+  assert.ok(burst.retryAfterSeconds >= 1);
+  await assert.rejects(
+    () => rateKeeper.addSeeds(rateAddr, 5),
+    (err) => err.code === 'SEED_RATE_LIMIT' && err.extra.accepted === 0 && err.extra.retryAfterSeconds >= 1
+  );
+  fakeNow += 2400; // 25 seeds per minute = 1 seed every 2.4 s
+  const trickle = await rateKeeper.addSeeds(rateAddr, 1);
+  assert.equal(trickle.accepted, 1);
+  assert.equal(trickle.seeds, 16);
+  await assert.rejects(() => rateKeeper.addSeeds(rateAddr, 1), (err) => err.code === 'SEED_RATE_LIMIT');
+  let scriptSeeds = 16;
+  let waitedMs = 0;
+  while (scriptSeeds < 100) {
+    fakeNow += 2400;
+    waitedMs += 2400;
+    const got = await rateKeeper.addSeeds(rateAddr, 5);
+    assert.equal(got.accepted, 1, 'a script gets one seed per refill tick');
+    scriptSeeds += got.accepted;
+  }
+  assert.ok(waitedMs >= 200_000, `100 seeds took ${Math.round(waitedMs / 1000)} s of simulated time`);
+  // Default limits (10 burst, 15/min): 100 seeds needs about 6 minutes.
+  let defaultWaitMs = 0;
+  let defaultNow = 2_000_000;
+  const defaultRateKeeper = createSeedKeeper({
+    store: rateStore,
+    algod: stubAlgod,
+    network: config.network,
+    treasury,
+    assetId: 781825618,
+    threshold: 10,
+    now: () => defaultNow,
+  });
+  const slowAddr = algosdk.generateAccount().addr.toString();
+  const defaultBurst = await defaultRateKeeper.addSeeds(slowAddr, 100);
+  assert.equal(defaultBurst.accepted, 10, 'default burst is 10 seeds');
+  let slowSeeds = 10;
+  while (slowSeeds < 100) {
+    defaultNow += 4000; // 15 seeds per minute = 1 seed every 4 s
+    defaultWaitMs += 4000;
+    const got = await defaultRateKeeper.addSeeds(slowAddr, 100);
+    slowSeeds += got.accepted;
+  }
+  assert.ok(defaultWaitMs >= 350_000, `default limit holds 100 seeds to ${Math.round(defaultWaitMs / 1000)} s`);
+  const rateProfile = await rateKeeper.profileFor(rateAddr);
+  assert.equal(rateProfile.seeds, 100);
+  assert.equal(rateProfile.claimable, 100);
+  assert.equal(rateProfile.canClaim, true);
+  sent.length = sentBeforeSeedTests;
+  pass('seed profile, 1:1 withdrawal and per-wallet rate limit: burst + refill makes 100 seeds take minutes');
 
   // 4. sale flow: prepare builds an atomic 3-txn group; valid signed group sells the pal
   const saleMinter = createMinter({
@@ -840,7 +1135,7 @@ try {
   const makeLayout = (syrup) => ({
     bowl: { x: 900, y: 500 },
     bumpers: [],
-    cookies: [{ x: 190, y: 100, taken: false }],
+    seeds: [{ x: 190, y: 100, taken: false }],
     golden: null,
     boosts: [],
     sticky: syrup ? [{ x: 100, y: 100, r: 200 }] : [],
@@ -863,9 +1158,9 @@ try {
   const plain = { x: 100, y: 100, vx: 600, vy: 0 };
   const magnet = { x: 100, y: 100, vx: 600, vy: 0 };
   const plainEvents = stepPal(plain, makeLayout(false), testArena, 1 / 60, null, null);
-  const magnetEvents = stepPal(magnet, makeLayout(false), testArena, 1 / 60, null, { cookieGrab: 56 });
-  assert.equal(plainEvents.cookies.length, 0, 'normal grab misses a cookie 80 px away');
-  assert.equal(magnetEvents.cookies.length, 1, 'Tail Chase grabs the cookie from farther away');
+  const magnetEvents = stepPal(magnet, makeLayout(false), testArena, 1 / 60, null, { seedGrab: 56 });
+  assert.equal(plainEvents.seeds.length, 0, 'normal grab misses a seed 80 px away');
+  assert.equal(magnetEvents.seeds.length, 1, 'Tail Chase grabs the seed from farther away');
   pass('ten unique Signature Moves and working move physics mods');
 
   console.log(`\n${results.length} checks passed.`);

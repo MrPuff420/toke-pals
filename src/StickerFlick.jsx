@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BOWL_R, COMBO_CAP, COOKIE_R, GOLDEN_R, HOLES, LATE_STAGE, LOGICAL_W, MAX_PULL, PAL_R, PAL_SLUGS, PORTAL_R, TRICK,
-  arenaFor, cookiePointsForMunchies, flickBudget, flickVelocity, layoutHole, powerForZoomies, signatureMoveFor, starsFor,
+  BOWL_R, COMBO_CAP, GOLDEN_R, HOLES, LATE_STAGE, LOGICAL_W, MAX_PULL, PAL_R, PAL_SLUGS, PORTAL_R, SEED_R, TRICK,
+  arenaFor, flickBudget, flickVelocity, layoutHole, powerForZoomies, seedPointsForMunchies, signatureMoveFor, starsFor,
   stepPal, twistForStrain,
 } from './flickPhysics.js';
 import { bonusPctForLevel, levelForXp, xpForStage } from './mastery.js';
@@ -15,13 +15,13 @@ import { playSound, unlockSound } from './sound.js';
  * retry that stage. Restart stage (or a new pick) replays only the current
  * stage and keeps earlier progress.
  * Fun rules:
- *   - Combo: cookies grabbed in one flick are worth more each time (up to x6).
+ *   - Combo: seeds grabbed in one flick are worth more each time (up to x6).
  *   - Tricks: wall banks, bumpers, spinners and warp rings add points.
  *   - Gadgets: boost pads, sticky syrup puddles, spinners, warp rings and a
- *     golden cookie (3x) show up in the second stage of each hangout.
+ *     golden seed (3x) show up in the second stage of each hangout.
  *
  * Play a starter pal for base rules, or pick a card you own. A card brings:
- *   - its own Zoomies and Munchies stats (flick power, cookie points)
+ *   - its own Zoomies and Munchies stats (flick power, seed points)
  *   - its strain twist (one rule change for each of the 7 strains)
  *   - Home Turf: a bonus when the card's hangout matches the stage
  *   - Gold sticker bonus when you own all 7 strains of that pal in that hangout
@@ -32,7 +32,8 @@ import { playSound, unlockSound } from './sound.js';
  * Starter pals play by base rules and do not earn card Mastery.
  *
  * Art: /game/pals/<slug>.png (sticker cutouts), /game/hangouts/<slug>.jpg
- * (scenes) and /thumbs/<id>.jpg (card thumbnails).
+ * (scenes), /game/seed.png and /game/golden-seed.png (seeds) and
+ * /thumbs/<id>.jpg (card thumbnails).
  */
 
 const PAL_H = 100;
@@ -42,18 +43,18 @@ const SPARK_COLOURS = ['#c6f25a', '#ffd35c', '#ff9ec4', '#fff6e3'];
 
 /** Home Turf: a card played in its own hangout. */
 const HOME_POWER = 1.1;
-const HOME_COOKIES = 3;
+const HOME_SEEDS = 3;
 /** Gold sticker: own all 7 strains of one pal in one hangout. */
-const GOLD_COOKIES = 2;
+const GOLD_SEEDS = 2;
 
 /** Signature-move tuning. */
-const MOVE_GRAB = 56; // Tail Chase: extra cookie grab radius on the next flick
+const MOVE_GRAB = 56; // Tail Chase: extra seed grab radius on the next flick
 const MOVE_BOWL_PLUS = 26; // Glass Glint: wider bowl for the stage
 const MOVE_BOWL_PULL = 130; // Cheese Pull: bowl pull range on the next flick
 const MOVE_SCORE = 1.5; // Cocoa Splash: stage score multiplier
 const MOVE_COMBO = 8; // Soft Rain: combo cap for the stage
 const MOVE_POWER = 1.5; // Flame Flick: next flick power
-const MOVE_SUGAR = 2; // Glow Nap: next flick cookie multiplier
+const MOVE_SUGAR = 2; // Glow Nap: next flick seed multiplier
 
 function freshMoveMods() {
   return {
@@ -149,56 +150,59 @@ function drawScene(ctx, img, vw, vh) {
   ctx.drawImage(img, (vw - dw) / 2, (vh - dh) / 2, dw, dh);
 }
 
-function drawCookie(ctx, x, y, r, spin) {
+/** Draw one seed sprite centred at x, y. Uses a drawn seed until the art loads. */
+function drawSeed(ctx, img, x, y, r, spin) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(spin);
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fillStyle = '#e8a552';
-  ctx.fill();
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = '#180c2e';
-  ctx.stroke();
-  ctx.fillStyle = '#4a2418';
-  [[-0.38, 0.12, 0.2], [0.3, -0.3, 0.19], [0.28, 0.36, 0.2], [-0.08, -0.46, 0.15], [-0.14, 0.46, 0.14]].forEach(
-    ([cx, cy, cr]) => {
-      ctx.beginPath();
-      ctx.arc(cx * r, cy * r, cr * r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  );
+  if (img) {
+    const h = r * 2.9;
+    const w = h * (img.width / img.height);
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  } else {
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 0.8, r * 1.1, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#8a6a4e';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#180c2e';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.8);
+    ctx.quadraticCurveTo(r * 0.22, 0, 0, r * 0.8);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(60, 38, 24, 0.75)';
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
-/** Golden cookie: worth 3x. Gently bobs and glows. */
-function drawGolden(ctx, x, y, t) {
+/** Golden seed: worth 3x. Gently bobs and glows. */
+function drawGoldenSeed(ctx, img, x, y, t) {
   ctx.save();
   ctx.translate(x, y + Math.sin(t * 3.4) * 3);
   ctx.beginPath();
-  ctx.arc(0, 0, GOLDEN_R + 10 + Math.sin(t * 5) * 2, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255, 211, 92, 0.24)';
+  ctx.arc(0, 0, GOLDEN_R + 12 + Math.sin(t * 5) * 2, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 211, 92, 0.28)';
   ctx.fill();
   ctx.rotate(Math.sin(t * 2) * 0.22);
-  ctx.beginPath();
-  ctx.arc(0, 0, GOLDEN_R, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffd35c';
-  ctx.fill();
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = '#7a4a00';
-  ctx.stroke();
-  ctx.fillStyle = '#a86a10';
-  [[-0.38, 0.12, 0.2], [0.3, -0.3, 0.19], [0.28, 0.36, 0.2], [-0.08, -0.46, 0.15]].forEach(
-    ([cx, cy, cr]) => {
-      ctx.beginPath();
-      ctx.arc(cx * GOLDEN_R, cy * GOLDEN_R, cr * GOLDEN_R, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  );
+  if (img) {
+    const h = GOLDEN_R * 3.1;
+    const w = h * (img.width / img.height);
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  } else {
+    ctx.beginPath();
+    ctx.ellipse(0, 0, GOLDEN_R * 0.8, GOLDEN_R * 1.1, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffd35c';
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#7a4a00';
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
-function drawBowl(ctx, x, y, r, pulse, inside) {
+function drawBowl(ctx, x, y, r, pulse, inside, seedImgs) {
   ctx.save();
   ctx.translate(x, y);
   ctx.beginPath();
@@ -221,9 +225,9 @@ function drawBowl(ctx, x, y, r, pulse, inside) {
   ctx.fill();
   ctx.lineWidth = 5;
   ctx.stroke();
-  drawCookie(ctx, -r * 0.24, -r * 0.14, r * 0.2, 0.2);
-  drawCookie(ctx, r * 0.24, -r * 0.08, r * 0.2, -0.3);
-  drawCookie(ctx, 0, r * 0.28, r * 0.2, 0.5);
+  drawSeed(ctx, seedImgs?.seed, -r * 0.3, -r * 0.16, r * 0.19, 0.55);
+  drawSeed(ctx, seedImgs?.seed, r * 0.3, -r * 0.1, r * 0.19, -0.6);
+  drawSeed(ctx, seedImgs?.seed, 0, r * 0.32, r * 0.19, 0.15);
   ctx.restore();
 }
 
@@ -532,7 +536,7 @@ function stageGadgets(stage) {
   if (stage.portals?.length) chips.push({ label: 'Warp rings', cls: 'is-warp' });
   if (stage.bumpers.some((b) => b[3] === 'spin')) chips.push({ label: 'Spinners', cls: 'is-spin' });
   if (stage.bumpers.some((b) => b[3] !== 'spin')) chips.push({ label: 'Bumpers', cls: 'is-bump' });
-  if (stage.golden) chips.push({ label: 'Golden cookie ×3', cls: 'is-gold' });
+  if (stage.golden) chips.push({ label: 'Golden seed ×3', cls: 'is-gold' });
   return chips;
 }
 
@@ -585,6 +589,7 @@ export default function StickerFlick({
   spotlightId = null,
   mastery = {},
   onCardXp = null,
+  onSeedsEarned = null,
   playRequest = null,
 }) {
   const boardRef = useRef(null);
@@ -592,6 +597,8 @@ export default function StickerFlick({
   const gameRef = useRef(null);
   const onXpRef = useRef(onCardXp);
   onXpRef.current = onCardXp;
+  const onSeedsRef = useRef(onSeedsEarned);
+  onSeedsRef.current = onSeedsEarned;
   const starters = useMemo(() => buildStarters(tokens), [tokens]);
   const owned = useMemo(() => buildOwned(tokens, ownedIds, mastery), [tokens, ownedIds, mastery]);
   const [pick, setPick] = useState({ kind: 'starter', slug: 'doobie-dog' });
@@ -634,8 +641,9 @@ export default function StickerFlick({
   }, [sel, isCard, ownedSel, twist, spotlightCard]);
 
   const [hud, setHud] = useState(() => ({
-    status: 'idle', hole: 0, flicks: 0, score: 0, snacks: 0, stars: 0, totalStars: 0,
-    best: readBest(), bonus: 0, mult: 1, combo: 0, comboCap: COMBO_CAP,
+          status: 'idle', hole: 0, flicks: 0, score: 0, seeds: 0, stars: 0, totalStars: 0,
+      best: readBest(),
+      bonus: 0, mult: 1, combo: 0, comboCap: COMBO_CAP,
     moveUsed: false, moveNext: null, extraFlicks: 0, lastXp: 0, levelUp: 0,
   }));
   const [ready, setReady] = useState(false);
@@ -654,8 +662,7 @@ export default function StickerFlick({
 
     const viewH0 = 540;
     const g = {
-      status: 'idle', hole: 0, flicks: 0, score: 0, snacks: 0, stars: 0, totalStars: 0,
-      best: readBest(),
+      status: 'idle', hole: 0, flicks: 0, score: 0, seeds: 0, stars: 0, totalStars: 0, best: readBest(),
       bonus: 0,
       mult: 1,
       combo: 0,
@@ -664,11 +671,11 @@ export default function StickerFlick({
       moveUsed: false,
       extraFlicks: 0,
       moveMods: freshMoveMods(),
-      stageCookies: 0,
+      stageSeeds: 0,
       lastXp: 0,
       levelUp: 0,
       banner: null,
-      holeStart: { score: 0, snacks: 0 },
+      holeStart: { score: 0, seeds: 0 },
       trail: [],
       shake: 0,
       viewH: viewH0,
@@ -689,6 +696,7 @@ export default function StickerFlick({
       dirty: false,
       pals: null,
       scenes: null,
+      seedImgs: null,
       ready: false,
       sized: false,
     };
@@ -702,7 +710,7 @@ export default function StickerFlick({
 
     const publish = () => setHud({
       status: g.status, hole: g.hole, flicks: g.flicks, score: g.score,
-      snacks: g.snacks, stars: g.stars, totalStars: g.totalStars, best: g.best,
+      seeds: g.seeds, stars: g.stars, totalStars: g.totalStars, best: g.best,
       bonus: g.bonus, mult: g.mult, combo: g.combo, comboCap: g.moveMods.comboCap,
       moveUsed: g.moveUsed, moveNext: g.moveMods.nextLabel, extraFlicks: g.extraFlicks,
       lastXp: g.lastXp, levelUp: g.levelUp,
@@ -741,11 +749,11 @@ export default function StickerFlick({
       powerForZoomies(g.card.zoomies) *
       (g.card.twist?.power ?? 1) *
       (isHome() ? HOME_POWER : 1);
-    const cookiePointsNow = () =>
-      cookiePointsForMunchies(g.card.munchies) +
-      (g.card.twist?.cookieBonus ?? 0) +
-      (isHome() ? HOME_COOKIES : 0) +
-      (g.card.kind === 'card' && g.card.gold ? GOLD_COOKIES : 0);
+    const seedPointsNow = () =>
+      seedPointsForMunchies(g.card.munchies) +
+      (g.card.twist?.seedBonus ?? 0) +
+      (isHome() ? HOME_SEEDS : 0) +
+      (g.card.kind === 'card' && g.card.gold ? GOLD_SEEDS : 0);
 
     const setHole = () => {
       g.layout = layoutHole(g.hole, g.arena);
@@ -803,7 +811,7 @@ export default function StickerFlick({
       });
     };
 
-    /** Add one cookie to the current flick's combo and return its multiplier. */
+    /** Add one seed to the current flick's combo and return its multiplier. */
     const gainCombo = () => {
       g.combo += 1;
       g.comboPop = 1;
@@ -815,7 +823,7 @@ export default function StickerFlick({
      * results, and remember the score so the stage can be rolled back.
      */
     const enterHole = () => {
-      g.holeStart = { score: g.score, snacks: g.snacks };
+      g.holeStart = { score: g.score, seeds: g.seeds };
       g.flicks = 0;
       g.stars = 0;
       g.bonus = 0;
@@ -823,7 +831,7 @@ export default function StickerFlick({
       g.moveUsed = false;
       g.extraFlicks = 0;
       g.moveMods = freshMoveMods();
-      g.stageCookies = 0;
+      g.stageSeeds = 0;
       g.lastXp = 0;
       g.levelUp = 0;
       g.status = 'playing';
@@ -842,7 +850,7 @@ export default function StickerFlick({
       if (!g.ready) return;
       g.hole = 0;
       g.score = 0;
-      g.snacks = 0;
+      g.seeds = 0;
       g.totalStars = 0;
       g.best = readBest();
       enterHole();
@@ -857,7 +865,9 @@ export default function StickerFlick({
       g.mult = mul;
       g.score += g.bonus;
       g.status = 'hole';
-      awardXp(xpForStage(g.stars, g.stageCookies));
+      awardXp(xpForStage(g.stars, g.stageSeeds));
+      // Seeds from a cleared stage count toward the wallet's lifetime total.
+      if (g.stageSeeds > 0) onSeedsRef.current?.(g.stageSeeds);
       g.pal.vx = 0;
       g.pal.vy = 0;
       g.combo = 0;
@@ -898,7 +908,7 @@ export default function StickerFlick({
       g.pal.vx = 0;
       g.pal.vy = 0;
       g.score = g.holeStart.score;
-      g.snacks = g.holeStart.snacks;
+      g.seeds = g.holeStart.seeds;
       g.bonus = 0;
       g.mult = 1;
       clearNextMove(g.moveMods);
@@ -937,14 +947,14 @@ export default function StickerFlick({
 
     /**
      * Replay the current stage only. Earlier stages stay cleared and keep
-     * their score, snacks and stars. Points and stars from this stage are
+     * their score, seeds and stars. Points and stars from this stage are
      * rolled back. Does nothing on the start screen.
      */
     const restartStage = () => {
       if (!g.ready || g.status === 'idle') return;
       if (g.status === 'hole' || g.status === 'clear') g.totalStars = Math.max(0, g.totalStars - g.stars);
       g.score = g.holeStart.score;
-      g.snacks = g.holeStart.snacks;
+      g.seeds = g.holeStart.seeds;
       enterHole();
       publish();
     };
@@ -964,7 +974,7 @@ export default function StickerFlick({
           break;
         case 'doobie-dog':
           mm.nextMagnet = true;
-          mm.nextLabel = 'next flick grabs more cookies';
+          mm.nextLabel = 'next flick grabs more seeds';
           break;
         case 'bong-buddy':
           mm.bowlPlus = MOVE_BOWL_PLUS;
@@ -979,7 +989,7 @@ export default function StickerFlick({
           break;
         case 'shroomie':
           mm.nextSugar = true;
-          mm.nextLabel = 'next flick cookies ×2';
+          mm.nextLabel = 'next flick seeds ×2';
           break;
         case 'blunt-buddy':
           mm.nextGrip = true;
@@ -1072,29 +1082,29 @@ export default function StickerFlick({
         ignoreSticky: mm.nextShield,
         wallBounce: mm.nextGrip ? 1 : null,
         bowlPlus: mm.bowlPlus,
-        cookieGrab: mm.nextMagnet ? MOVE_GRAB : 0,
+        seedGrab: mm.nextMagnet ? MOVE_GRAB : 0,
         bowlPull: mm.bowlPull,
       });
-      for (const c of events.cookies) {
+      for (const c of events.seeds) {
         const mult = gainCombo();
-        const pts = Math.round(cookiePointsNow() * mult * scoreMul() * (mm.nextSugar ? MOVE_SUGAR : 1));
+        const pts = Math.round(seedPointsNow() * mult * scoreMul() * (mm.nextSugar ? MOVE_SUGAR : 1));
         g.score += pts;
-        g.snacks += 1;
-        g.stageCookies += 1;
+        g.seeds += 1;
+        g.stageSeeds += 1;
         g.dirty = true;
         g.particles.push({
           kind: 'text', text: `+${pts}`, x: c.x + rnd(-8, 8), y: c.y - 14,
           vx: 0, vy: -70, life: 0.7, max: 0.7, size: 24,
         });
         burst(c.x, c.y, 5, 'spark', 130);
-        sfx('cookie', mult);
+        sfx('seed', mult);
       }
       if (events.golden) {
         const mult = gainCombo();
-        const pts = Math.round(cookiePointsNow() * TRICK.golden * mult * scoreMul() * (mm.nextSugar ? MOVE_SUGAR : 1));
+        const pts = Math.round(seedPointsNow() * TRICK.golden * mult * scoreMul() * (mm.nextSugar ? MOVE_SUGAR : 1));
         g.score += pts;
-        g.snacks += 1;
-        g.stageCookies += 1;
+        g.seeds += 1;
+        g.stageSeeds += 1;
         g.dirty = true;
         g.shake = Math.max(g.shake, 0.4);
         g.particles.push({
@@ -1268,18 +1278,18 @@ export default function StickerFlick({
       ctx.strokeStyle = theme.accent;
       ctx.stroke();
 
-      drawBowl(ctx, g.layout.bowl.x, g.layout.bowl.y, BOWL_R, Math.sin(g.t * 3.2), theme.bowl);
+      drawBowl(ctx, g.layout.bowl.x, g.layout.bowl.y, BOWL_R, Math.sin(g.t * 3.2), theme.bowl, g.seedImgs);
 
       // Gadgets on the floor.
       for (const s of g.layout.sticky) drawSticky(ctx, s, g.t);
       for (const b of g.layout.boosts) drawBoost(ctx, b, g.t);
       g.layout.portals.forEach((pt, i) => drawPortal(ctx, pt.x, pt.y, i === 0 ? '#5eeaff' : '#ff7fb2', g.t, i === 1));
 
-      for (const c of g.layout.cookies) {
+      for (const c of g.layout.seeds) {
         if (c.taken) continue;
-        drawCookie(ctx, c.x, c.y + Math.sin(g.t * 3 + c.x * 0.02) * 2, COOKIE_R, Math.sin(g.t * 2 + c.x * 0.01) * 0.2);
+        drawSeed(ctx, g.seedImgs?.seed, c.x, c.y + Math.sin(g.t * 3 + c.x * 0.02) * 2, SEED_R, Math.sin(g.t * 2 + c.x * 0.01) * 0.2);
       }
-      if (g.layout.golden && !g.layout.golden.taken) drawGolden(ctx, g.layout.golden.x, g.layout.golden.y, g.t);
+      if (g.layout.golden && !g.layout.golden.taken) drawGoldenSeed(ctx, g.seedImgs?.golden, g.layout.golden.x, g.layout.golden.y, g.t);
       for (const b of g.layout.bumpers) {
         if (b.kind === 'spin') drawSpinner(ctx, b.x, b.y, b.r, theme.bumper, theme.stripe, g.t * 4.2);
         else drawBumper(ctx, b.x, b.y, b.r, theme.bumper, theme.stripe);
@@ -1457,6 +1467,8 @@ export default function StickerFlick({
     Promise.all([
       ...PAL_SLUGS.map((slug) => loadImage(`/game/pals/${slug}.png`)),
       ...HOLES.map((stage) => loadImage(`/game/hangouts/${stage.slug}.jpg`)),
+      loadImage('/game/seed.png'),
+      loadImage('/game/golden-seed.png'),
     ])
       .then((imgs) => {
         if (disposed) return;
@@ -1468,6 +1480,8 @@ export default function StickerFlick({
         HOLES.forEach((stage, i) => {
           if (!g.scenes[stage.slug]) g.scenes[stage.slug] = imgs[PAL_SLUGS.length + i];
         });
+        const seedAt = PAL_SLUGS.length + HOLES.length;
+        g.seedImgs = { seed: imgs[seedAt], golden: imgs[seedAt + 1] };
         g.ready = true;
         setReady(true);
       })
@@ -1566,7 +1580,7 @@ export default function StickerFlick({
     writeSoundOn(next);
     if (next) {
       unlockSound();
-      playSound('cookie', 1);
+      playSound('seed', 1);
     }
   }, [soundOn]);
 
@@ -1582,11 +1596,11 @@ export default function StickerFlick({
   const homeActive = Boolean(isCard && sel && sel.hangoutSlug === stage.slug);
   const basePower = sel ? powerForZoomies(sel.stats?.zoomies ?? sel.zoomies ?? 5) * (activeInfo?.twist?.power ?? 1) : 1;
   const powerShown = basePower * (homeActive ? HOME_POWER : 1);
-  const cookieShown = sel
-    ? cookiePointsForMunchies(sel.stats?.munchies ?? sel.munchies ?? 5) +
-      (activeInfo?.twist?.cookieBonus ?? 0) +
-      (isCard && ownedSel.gold ? GOLD_COOKIES : 0) +
-      (homeActive ? HOME_COOKIES : 0)
+  const seedShown = sel
+    ? seedPointsForMunchies(sel.stats?.munchies ?? sel.munchies ?? 5) +
+      (activeInfo?.twist?.seedBonus ?? 0) +
+      (isCard && ownedSel.gold ? GOLD_SEEDS : 0) +
+      (homeActive ? HOME_SEEDS : 0)
     : 10;
   const gadgets = stageGadgets(stage);
 
@@ -1597,7 +1611,7 @@ export default function StickerFlick({
         <h2 id="game-title">Flick {selName}.</h2>
         <p className="section-lead">
           Pick a starter pal for base play, or pick a card you own for its strain twist and Home Turf
-          bonus. Drag back from your pal and let go. Grab cookies in one flick for combo points. Bank off
+          bonus. Drag back from your pal and let go. Grab seeds in one flick for combo points. Bank off
           walls, bumpers, boost pads and warp rings for trick points. Drop slowly into the snack bowl.
           Stages 1–{LATE_STAGE - 1} give par + 2 flicks. Stages {LATE_STAGE}–{HOLES.length} give par + 1.
           If you run out, you retry the stage. Restart stage or a new pick replays only this stage and
@@ -1643,14 +1657,14 @@ export default function StickerFlick({
               <>
                 <strong>{sel.pal}</strong> · card #{pad(sel.id)} · {sel.strain}
                 {twist ? ` “${twist.twist}”: ${twist.blurb}` : ''} · Zoomies {sel.stats?.zoomies ?? 5}: flick
-                power ×{powerShown.toFixed(2)} · Munchies {sel.stats?.munchies ?? 5}: cookies give{' '}
-                {cookieShown} points · Mastery Lv {ownedSel.mastery.level}
+                power ×{powerShown.toFixed(2)} · Munchies {sel.stats?.munchies ?? 5}: seeds give{' '}
+                {seedShown} points · Mastery Lv {ownedSel.mastery.level}
                 {ownedSel.mastery.level > 1 ? ` (+${bonusPctForLevel(ownedSel.mastery.level)}% score)` : ''}
               </>
             ) : (
               <>
                 <strong>{sel.pal}</strong> · starter pal — Zoomies {sel.zoomies}: flick power ×
-                {powerShown.toFixed(2)} · Munchies {sel.munchies}: cookies give {cookieShown} points
+                {powerShown.toFixed(2)} · Munchies {sel.munchies}: seeds give {seedShown} points
               </>
             )
           ) : (
@@ -1662,11 +1676,11 @@ export default function StickerFlick({
             {isCard ? (
               <>
                 {homeActive ? (
-                  <span className="bonus-tag is-on">Home Turf · ×{HOME_POWER} power, +{HOME_COOKIES} per cookie</span>
+                  <span className="bonus-tag is-on">Home Turf · ×{HOME_POWER} power, +{HOME_SEEDS} per seed</span>
                 ) : (
                   <span className="bonus-tag">Home Turf bonus at {sel.hangout}</span>
                 )}
-                {ownedSel.gold && <span className="bonus-tag is-gold">★ Gold sticker · +{GOLD_COOKIES} per cookie</span>}
+                {ownedSel.gold && <span className="bonus-tag is-gold">★ Gold sticker · +{GOLD_SEEDS} per seed</span>}
                 {spotlightActive && <span className="bonus-tag is-spot">★ Spotlight · 2× score today</span>}
                 {ownedSel.mastery.level > 1 && (
                   <span className="bonus-tag is-mastery">
@@ -1832,7 +1846,7 @@ export default function StickerFlick({
               <span className="game-tag">{selName} · {stage.place} · stage 1/{HOLES.length}</span>
               <strong className="game-title">Sticker Flick</strong>
               <p className="game-tip">
-                Drag back from {selName} and let go. Chain cookies for combo points. Bounce off walls,
+                Drag back from {selName} and let go. Chain seeds for combo points. Bounce off walls,
                 bumpers and pads for trick points. Sink into the snack bowl before your {budget} flicks
                 run out.{move ? ` ${move.name} is ready once this stage.` : ''}
               </p>
@@ -1873,7 +1887,7 @@ export default function StickerFlick({
               <span className="game-tag">{stage.name} · out of flicks</span>
               <strong className="game-title">Out of flicks!</strong>
               <p className="game-tip" aria-live="polite">
-                This stage gives {budget} flicks. Try a new angle or chain the cookies
+                This stage gives {budget} flicks. Try a new angle or chain the seeds
                 {gadgets.length > 0 ? ', or use the stage gadgets' : ''}. Points from this try were
                 reset.
               </p>
@@ -1890,7 +1904,7 @@ export default function StickerFlick({
               <span className="game-tag">All {HOLES.length} stages cleared</span>
               <strong className="game-title">Score {hud.score}</strong>
               <p className="game-tip" aria-live="polite">
-                {hud.totalStars} of {HOLES.length * 3} stars · {hud.snacks} cookies · Best {hud.best}
+                {hud.totalStars} of {HOLES.length * 3} stars · {hud.seeds} seeds · Best {hud.best}
                 {hud.lastXp > 0 ? ` · +${hud.lastXp} XP` : ''}
               </p>
               {hud.levelUp > 0 && (

@@ -36,9 +36,9 @@ export function levelForXp(rawXp) {
   };
 }
 
-/** XP for clearing one stage: a base sum, stars, and cookies (up to 8). */
-export function xpForStage(stars, cookies) {
-  return 20 + stars * 10 + Math.min(Math.max(0, cookies || 0), 8) * 4;
+/** XP for clearing one stage: a base sum, stars, and seeds (up to 8). */
+export function xpForStage(stars, seeds) {
+  return 20 + stars * 10 + Math.min(Math.max(0, seeds || 0), 8) * 4;
 }
 
 export function readMastery() {

@@ -8,6 +8,8 @@ const EMPTY_STATE = () => ({
   assets: {},
   mints: { real: [], demo: [] },
   attempts: {},
+  profiles: {},
+  seedAttempts: {},
 });
 
 function repairState(raw) {
@@ -21,6 +23,8 @@ function repairState(raw) {
   state.mints.real ||= [];
   state.mints.demo ||= [];
   state.attempts ||= {};
+  state.profiles ||= {};
+  state.seedAttempts ||= {};
   return state;
 }
 

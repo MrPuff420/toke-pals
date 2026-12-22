@@ -61,6 +61,64 @@ function readStoredMode() {
   }
 }
 
+const SEED_TOTALS_KEY = 'toke-seed-totals';
+
+/** Lifetime seed counts on this device, keyed by wallet address. */
+function readSeedTotals() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SEED_TOTALS_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSeedTotals(map) {
+  try {
+    localStorage.setItem(SEED_TOTALS_KEY, JSON.stringify(map || {}));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+const SEED_PENDING_KEY = 'toke-seed-pending';
+
+/** Seeds earned on this device that the server has not accepted yet. */
+function readSeedPending() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SEED_PENDING_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSeedPending(map) {
+  try {
+    localStorage.setItem(SEED_PENDING_KEY, JSON.stringify(map || {}));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+/** Recompute the seed profile numbers after a local seed count change (1 seed = 1 token). */
+function applySeedTotal(data, seeds) {
+  const threshold = Math.max(1, Number(data.threshold) || 100);
+  const total = Math.max(0, Math.floor(Number(seeds) || 0));
+  const claimed = Math.max(0, Math.floor(Number(data.claimed) || 0));
+  const claimable = Math.max(0, total - claimed);
+  return {
+    ...data,
+    seeds: total,
+    earned: total,
+    claimed,
+    claimable,
+    canClaim: claimable >= threshold,
+    nextThreshold: claimed + threshold,
+    progress: Math.min(claimable, threshold),
+  };
+}
+
 async function api(path, options = {}) {
   const init = { ...options, headers: { ...(options.headers || {}) } };
   if (init.body !== undefined) init.headers['Content-Type'] = 'application/json';
@@ -185,7 +243,7 @@ function usePeraWallet(chainId) {
     }
   }, []);
 
-  const signGroup = useCallback(async (unsignedBase64List, signer) => {
+  const signGroup = useCallback(async (unsignedBase64List, signer, message = 'Buy a Toke Pal NFT') => {
     const pera = peraRef.current;
     if (!pera) throw new Error('Wallet is not connected.');
     const txns = (unsignedBase64List || []).map((item) =>
@@ -193,7 +251,7 @@ function usePeraWallet(chainId) {
     );
     if (!txns.length) throw new Error('Nothing to sign.');
     const signed = await pera.signTransaction(
-      [txns.map((txn) => ({ txn, signers: [signer], message: 'Buy a Toke Pal NFT' }))],
+      [txns.map((txn) => ({ txn, signers: [signer], message }))],
       signer
     );
     if (!signed?.length || signed.length !== txns.length) {
@@ -232,7 +290,7 @@ function Spinner() {
   return <span className="spinner" aria-hidden="true" />;
 }
 
-function Header({ config, mode, address, connecting, balance, tab, onSelectTab, onConnect, onDisconnect }) {
+function Header({ config, mode, address, connecting, balance, seedTotal, tab, onSelectTab, onConnect, onDisconnect }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef(null);
@@ -344,6 +402,10 @@ function Header({ config, mode, address, connecting, balance, tab, onSelectTab, 
                     <button type="button" className="text-btn" onClick={copyAddress}>
                       {copied ? 'Copied' : 'Copy'}
                     </button>
+                  </div>
+                  <div className="wallet-menu-row">
+                    <span>Seeds collected</span>
+                    <strong>{Number(seedTotal || 0).toLocaleString('en-US')}</strong>
                   </div>
                   <button
                     type="button"
@@ -849,7 +911,7 @@ const CARD_POWERS = [
   {
     tag: '02 · Signature move',
     title: 'One big move per stage',
-    text: 'Each of the ten pals brings a named Signature Move you can trigger once per stage: an extra flick, a syrup shield, a bowl pull, double cookie points and more.',
+    text: 'Each of the ten pals brings a named Signature Move you can trigger once per stage: an extra flick, a syrup shield, a bowl pull, double seed points and more.',
   },
   {
     tag: '03 · Card mastery',
@@ -1232,7 +1294,7 @@ function PalModal({
             </div>
             <div className="perk-row">
               <strong>Home Turf: {token.hangout}</strong>
-              <span>+10% flick power and +3 points per cookie in this hangout.</span>
+              <span>+10% flick power and +3 points per seed in this hangout.</span>
             </div>
             <div className="perk-row">
               <strong>Mastery Lv {cardMastery.level} · {cardMastery.title}</strong>
@@ -1309,6 +1371,189 @@ function PalModal({
   );
 }
 
+function SeedProfile({ config, address, connecting, profile, claim, pending = 0, onConnect, onClaim }) {
+  const [copied, setCopied] = useState(false);
+  const seedSettings = config.seeds || {};
+  const data = profile.address === address ? profile.data : null;
+  const loading = profile.address === address && profile.loading;
+  const assetId = String(data?.assetId || seedSettings.assetId || '781825618');
+  const threshold = Math.max(1, Number(data?.threshold || seedSettings.threshold || 100));
+  const seeds = Math.max(0, Math.floor(Number(data?.seeds) || 0));
+  const claimable = Math.max(0, Math.floor(Number(data?.claimable) || 0));
+  const claimed = Math.max(0, Math.floor(Number(data?.claimed) || 0));
+  const canWithdraw = claimable >= threshold;
+  const progress = Math.min(claimable, threshold);
+  const remaining = Math.max(0, threshold - progress);
+  const pct = Math.min(100, (progress / threshold) * 100);
+  const seedInfo = data?.seed || null;
+  const claimReady = Boolean(seedInfo?.ready);
+  const claimBusy = claim.step !== 'idle';
+  const tokenLabel = seedInfo?.name?.trim() ? `${seedInfo.name.trim()} (ASA #${assetId})` : `ASA #${assetId}`;
+
+  const copyAddress = async () => {
+    try {
+      await navigator.clipboard.writeText(address);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  let claimLabel = `Withdraw ${claimable} seed token${claimable === 1 ? '' : 's'}`;
+  if (claimBusy) {
+    if (claim.step === 'preparing') claimLabel = 'Checking your seeds…';
+    else if (claim.step === 'signing') claimLabel = 'Approve in your wallet…';
+    else claimLabel = 'Sending your tokens…';
+  }
+
+  let claimHelp = null;
+  if (data && canWithdraw && !claimReady) {
+    if (seedInfo?.reason === 'TREASURY_MISSING') {
+      claimHelp = 'Seed withdrawals open when the treasury wallet is set.';
+    } else if (seedInfo?.reason === 'SEED_ASSET_MISSING') {
+      claimHelp = `ASA #${assetId} is not on ${config.network.label} yet. Seed withdrawals are not open on this network.`;
+    } else if (seedInfo?.reason === 'NODE_UNAVAILABLE') {
+      claimHelp = 'Could not reach the Algorand node to check the seed token. Try again soon.';
+    } else {
+      claimHelp = 'Seed withdrawals are not ready yet.';
+    }
+  }
+
+  return (
+    <section id="profile" className="seed-profile" aria-labelledby="profile-title">
+      <div className="seed-profile-card">
+        <div className="seed-profile-head">
+          <div>
+            <span className="kicker">Wallet profile</span>
+            <h2 id="profile-title">Your seed wallet.</h2>
+          </div>
+          <p className="seed-profile-rule">
+            Play Sticker Flick. Seeds from cleared stages count for your wallet. 1 seed = 1 seed token{' '}
+            (ASA #{assetId}). You can withdraw when you have {threshold} or more seeds.
+          </p>
+        </div>
+
+        {!address ? (
+          <div className="seed-profile-empty">
+            <p>
+              Connect Pera Wallet to see your wallet address and seed count. When you have {threshold} seeds or
+              more, you can withdraw seed tokens here.
+            </p>
+            <button
+              type="button"
+              className="btn btn-lime btn-sm"
+              onClick={() => {
+                onConnect().catch(() => {});
+              }}
+              disabled={connecting}
+            >
+              {connecting ? 'Connecting…' : 'Connect wallet'}
+            </button>
+          </div>
+        ) : (
+          <div className="seed-profile-body">
+            <div className="seed-profile-address">
+              <span className="label">Wallet address</span>
+              <code>{address}</code>
+              <div className="seed-profile-address-actions">
+                <button type="button" className="text-btn" onClick={copyAddress}>
+                  {copied ? 'Copied' : 'Copy address'}
+                </button>
+                {config.network.explorerBase && (
+                  <a
+                    className="seed-profile-link"
+                    href={`${config.network.explorerBase}/account/${address}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    View on explorer <ArrowIcon size={11} />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            <div className="seed-profile-count">
+              <span className="label">Seeds collected</span>
+              <strong>{loading && !data ? '…' : seeds.toLocaleString('en-US')}</strong>
+              <span className="seed-profile-next">
+                {loading && !data
+                  ? 'Loading your profile…'
+                  : canWithdraw
+                    ? `${claimable.toLocaleString('en-US')} unclaimed seed token${claimable === 1 ? '' : 's'} ready to withdraw`
+                    : `${remaining} more seed${remaining === 1 ? '' : 's'} to reach the ${threshold}-seed minimum`}
+              </span>
+              <div
+                className="meter seed-profile-meter"
+                role="progressbar"
+                aria-label="Unclaimed seeds toward the withdrawal minimum"
+                aria-valuemin={0}
+                aria-valuemax={threshold}
+                aria-valuenow={progress}
+              >
+                <div className="meter-fill" style={{ width: `${pct}%` }} />
+              </div>
+              {pending > 0 && (
+                <span className="seed-profile-note">
+                  {pending} seed{pending === 1 ? '' : 's'} queued. They sync at the server rate limit and
+                  will land shortly.
+                </span>
+              )}
+            </div>
+
+            <div className="seed-profile-claim">
+              <span className="label">Seed tokens · 1 for 1</span>
+              {canWithdraw ? (
+                <>
+                  <strong>
+                    You can withdraw {claimable} seed token{claimable === 1 ? '' : 's'}.
+                  </strong>
+                  <span className="seed-profile-next">
+                    {tokenLabel} · withdrawn so far {claimed}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-pink btn-sm seed-claim-btn"
+                    onClick={onClaim}
+                    disabled={claimBusy || !claimReady}
+                  >
+                    {claimBusy && <Spinner />}
+                    <span>{claimLabel}</span>
+                  </button>
+                  {claimHelp && <span className="seed-profile-note">{claimHelp}</span>}
+                </>
+              ) : (
+                <>
+                  <strong>No withdrawal ready yet.</strong>
+                  <span className="seed-profile-next">
+                    Withdrawals need {threshold} unclaimed seeds. You have {claimable}
+                    {claimed > 0 ? ` · withdrawn so far ${claimed}` : ''}.
+                  </span>
+                </>
+              )}
+              {claim.error && (
+                <div className="notice notice-error" role="alert">
+                  {claim.error}
+                </div>
+              )}
+              {seedInfo?.ready && (
+                <span className="seed-profile-note">
+                  Seed token on {config.network.label}: {tokenLabel}.
+                </span>
+              )}
+              {profile.error && (
+                <span className="seed-profile-note">
+                  Saving is offline right now. Your seed count stays on this device and will sync later.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function Footer({ config }) {
   return (
     <footer className="site-footer">
@@ -1345,10 +1590,17 @@ export default function App() {
   const [balance, setBalance] = useState({ loading: false, data: null, error: null });
   const [mastery, setMastery] = useState(readMastery);
   const [holdings, setHoldings] = useState({ address: null, tokenIds: [], loaded: false });
+  const [seedCounts, setSeedCounts] = useState(readSeedTotals);
+  const [seedPending, setSeedPending] = useState(readSeedPending);
+  const [seedProfile, setSeedProfile] = useState({ address: null, loading: false, data: null, error: null });
+  const [claim, setClaim] = useState({ step: 'idle', error: null });
   const [playRequest, setPlayRequest] = useState(null);
   const [tab, setTab] = useState(tabFromHash);
   const hubRef = useRef(null);
   const mintBusyRef = useRef(false);
+  const seedRetryRef = useRef(null);
+  const seedFlushingRef = useRef(false);
+  const seedFlushAgainRef = useRef(false);
 
   const { address, connecting, connect, disconnect, signGroup } = usePeraWallet(config?.network?.chainId);
 
@@ -1435,6 +1687,210 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const rememberSeeds = useCallback((targetAddress, seeds) => {
+    const value = Math.max(0, Math.floor(Number(seeds) || 0));
+    setSeedCounts((prev) => {
+      if ((Number(prev[targetAddress]) || 0) === value) return prev;
+      const next = { ...prev, [targetAddress]: value };
+      writeSeedTotals(next);
+      return next;
+    });
+  }, []);
+
+  const applyServerSummary = useCallback(
+    (targetAddress, result) => {
+      const seeds = Math.max(0, Math.floor(Number(result.seeds) || 0));
+      rememberSeeds(targetAddress, seeds);
+      setSeedProfile((prev) => {
+        if (prev.address !== targetAddress) return prev;
+        const base = prev.data || {
+          address: targetAddress,
+          threshold: config?.seeds?.threshold || 100,
+          claimed: 0,
+          seed: null,
+        };
+        return { ...prev, error: null, data: applySeedTotal({ ...base, ...result }, seeds) };
+      });
+    },
+    [config, rememberSeeds]
+  );
+
+  // Send queued seeds to the server. The server accepts them at a limited
+  // rate; seeds over the limit stay queued and try again shortly.
+  const flushPendingSeeds = useCallback(
+    async (targetAddress) => {
+      if (!targetAddress) return;
+      if (seedFlushingRef.current) {
+        seedFlushAgainRef.current = true;
+        return;
+      }
+      seedFlushingRef.current = true;
+      clearTimeout(seedRetryRef.current);
+      let remaining = 0;
+      let retryIn = 0;
+      try {
+        do {
+          seedFlushAgainRef.current = false;
+          remaining = Math.max(0, Math.floor(Number(readSeedPending()[targetAddress]) || 0));
+          while (remaining > 0) {
+            const chunk = Math.min(remaining, 500);
+            let response;
+            try {
+              response = await api(`/api/profile/${targetAddress}/seeds`, {
+                method: 'POST',
+                body: JSON.stringify({ amount: chunk }),
+              });
+            } catch (err) {
+              // 429 means the wallet hit the server seed rate limit.
+              if (err?.status === 429) {
+                retryIn = Math.max(5, Number(err.extra?.retryAfterSeconds) || 15);
+              }
+              remaining = Math.max(0, Math.floor(Number(readSeedPending()[targetAddress]) || 0));
+              break;
+            }
+            const accepted = Math.max(0, Math.min(chunk, Math.floor(Number(response.accepted ?? chunk))));
+            const current = Math.max(0, Math.floor(Number(readSeedPending()[targetAddress]) || 0));
+            remaining = Math.max(0, current - accepted);
+            const nextPending = { ...readSeedPending(), [targetAddress]: remaining };
+            writeSeedPending(nextPending);
+            setSeedPending(nextPending);
+            applyServerSummary(targetAddress, response);
+            if (accepted < chunk) {
+              retryIn = Math.max(5, Number(response.retryAfterSeconds) || 15);
+              break;
+            }
+          }
+        } while (seedFlushAgainRef.current && remaining === 0);
+      } finally {
+        seedFlushingRef.current = false;
+      }
+      if (remaining > 0 && retryIn > 0) {
+        seedRetryRef.current = setTimeout(() => {
+          flushPendingSeeds(targetAddress);
+        }, Math.min(retryIn, 60) * 1000);
+      }
+    },
+    [applyServerSummary]
+  );
+
+  // Wallet seed profile: load the saved total for the connected wallet, then
+  // send any seeds still queued on this device.
+  useEffect(() => {
+    clearTimeout(seedRetryRef.current);
+    seedFlushAgainRef.current = false;
+    if (!address) {
+      setSeedProfile({ address: null, loading: false, data: null, error: null });
+      setClaim({ step: 'idle', error: null });
+      return undefined;
+    }
+    let cancelled = false;
+    setClaim({ step: 'idle', error: null });
+    setSeedProfile({ address, loading: true, data: null, error: null });
+    (async () => {
+      const data = await api(`/api/profile/${address}`);
+      if (cancelled) return;
+      const seeds = Math.max(0, Math.floor(Number(data.seeds) || 0));
+      rememberSeeds(address, seeds);
+      setSeedProfile({ address, loading: false, data: applySeedTotal(data, seeds), error: null });
+      flushPendingSeeds(address);
+    })().catch((err) => {
+      if (cancelled) return;
+      const cached = Math.max(0, Math.floor(Number(readSeedTotals()[address]) || 0));
+      setSeedProfile({
+        address,
+        loading: false,
+        data: applySeedTotal(
+          {
+            address,
+            threshold: config?.seeds?.threshold || 100,
+            claimed: 0,
+            seed: null,
+          },
+          cached
+        ),
+        error: err.message || 'Could not load your seed profile.',
+      });
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(seedRetryRef.current);
+    };
+  }, [address, config, flushPendingSeeds, rememberSeeds]);
+
+  // Seeds from a cleared Sticker Flick stage count toward the wallet total.
+  const handleSeedsEarned = useCallback(
+    (amount) => {
+      const gained = Math.max(0, Math.floor(Number(amount) || 0));
+      if (!gained || !address) return;
+      const nextPending = {
+        ...readSeedPending(),
+        [address]: Math.max(0, Math.floor(Number(readSeedPending()[address]) || 0)) + gained,
+      };
+      writeSeedPending(nextPending);
+      setSeedPending(nextPending);
+      flushPendingSeeds(address);
+    },
+    [address, flushPendingSeeds]
+  );
+
+  const handleClaimSeeds = useCallback(async () => {
+    if (!address || claim.step !== 'idle') return;
+    setClaim({ step: 'preparing', error: null });
+    let claimId = null;
+    try {
+      const prepared = await api('/api/seeds/claim/prepare', {
+        method: 'POST',
+        body: JSON.stringify({ address }),
+      });
+      claimId = prepared.claimId;
+      let signedTxns = [];
+      if (prepared.txns?.length) {
+        setClaim({ step: 'signing', error: null });
+        try {
+          signedTxns = await signGroup(prepared.txns, address, 'Collect seed tokens');
+        } catch (signErr) {
+          await api('/api/seeds/claim/cancel', {
+            method: 'POST',
+            body: JSON.stringify({ claimId }),
+          }).catch(() => {});
+          if (isCancellation(signErr)) {
+            setClaim({ step: 'idle', error: null });
+            showToast('info', 'Seed collection cancelled. Nothing was sent.');
+            return;
+          }
+          throw new Error(errorText(signErr));
+        }
+      }
+      setClaim({ step: 'confirming', error: null });
+      const result = await api('/api/seeds/claim/submit', {
+        method: 'POST',
+        body: JSON.stringify({ claimId, signedTxns }),
+      });
+      if (result.profile) {
+        const seeds = Math.max(0, Math.floor(Number(result.profile.seeds) || 0));
+        rememberSeeds(address, seeds);
+        setSeedProfile({ address, loading: false, data: applySeedTotal(result.profile, seeds), error: null });
+      }
+      setClaim({ step: 'idle', error: null });
+      const count = Number(result.claim?.amount) || 1;
+      showToast(
+        'success',
+        `Withdrew ${count} seed token${count === 1 ? '' : 's'} (ASA #${result.claim?.assetId || '781825618'}).`,
+        { record: { txId: result.claim?.txId, assetId: result.claim?.assetId } }
+      );
+    } catch (err) {
+      if (claimId) {
+        await api('/api/seeds/claim/cancel', {
+          method: 'POST',
+          body: JSON.stringify({ claimId }),
+        }).catch(() => {});
+      }
+      const message = err.message || 'The seed collection did not finish. Please try again.';
+      setClaim({ step: 'idle', error: message });
+      showToast('error', message);
+    }
+  }, [address, claim.step, rememberSeeds, showToast, signGroup]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -1685,6 +2141,11 @@ export default function App() {
     return [...ids].sort((a, b) => a - b);
   }, [state, mode, address, holdings]);
   const ownedSet = useMemo(() => new Set(ownedIds), [ownedIds]);
+  const localSeeds = address ? Math.max(0, Math.floor(Number(seedCounts[address]) || 0)) : 0;
+  const profileSeeds =
+    seedProfile.address === address && seedProfile.data ? Math.max(0, Math.floor(Number(seedProfile.data.seeds) || 0)) : 0;
+  const mySeeds = Math.max(localSeeds, profileSeeds);
+  const pendingSeeds = address ? Math.max(0, Math.floor(Number(seedPending[address]) || 0)) : 0;
   const spotlightId = spotlightIdForDate(new Date(), tokens.length || 420);
 
   const drawnToken = mint.prepared?.token ? tokens[mint.prepared.token - 1] : null;
@@ -1786,6 +2247,7 @@ export default function App() {
         address={address}
         connecting={connecting}
         balance={balance}
+        seedTotal={mySeeds}
         tab={tab}
         onSelectTab={selectTab}
         onConnect={handleConnect}
@@ -1841,6 +2303,17 @@ export default function App() {
           </div>
         </section>
 
+        <SeedProfile
+          config={config}
+          address={address}
+          connecting={connecting}
+          profile={seedProfile}
+          claim={claim}
+          pending={pendingSeeds}
+          onConnect={handleConnect}
+          onClaim={handleClaimSeeds}
+        />
+
         <Marquee
           items={['420 POCKET PALS', '10 PALS', '7 STRAINS', '6 HANGOUTS', '1 IN 5 HOLO', 'ONE MINT AT A TIME', 'ON ALGORAND']}
         />
@@ -1892,6 +2365,7 @@ export default function App() {
               spotlightId={spotlightId}
               mastery={mastery}
               onCardXp={handleCardXp}
+              onSeedsEarned={handleSeedsEarned}
               playRequest={playRequest}
             />
           </div>
@@ -1980,11 +2454,15 @@ export default function App() {
           <span className="toast-dot" aria-hidden="true" />
           <div className="toast-copy">
             <span>{toast.message}</span>
-            {toast.record?.assetId && (
+            {toast.record?.txId ? (
+              <a href={`${config.network.explorerBase}/transaction/${toast.record.txId}`} target="_blank" rel="noreferrer">
+                View transaction <ArrowIcon size={11} />
+              </a>
+            ) : toast.record?.assetId ? (
               <a href={`${config.network.explorerBase}/asset/${toast.record.assetId}`} target="_blank" rel="noreferrer">
                 View on explorer <ArrowIcon size={11} />
               </a>
-            )}
+            ) : null}
           </div>
           <button type="button" className="toast-close" onClick={() => setToast(null)} aria-label="Dismiss message">✕</button>
         </div>

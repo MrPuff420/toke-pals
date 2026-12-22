@@ -14,6 +14,7 @@ import { Collection, TOTAL_SUPPLY } from './collection.js';
 import { loadConfig, ROOT } from './config.js';
 import { AppError, errorPayload } from './errors.js';
 import { createMinter } from './mint.js';
+import { createSeedKeeper } from './seeds.js';
 import { createStore, createUpstashRemote } from './store.js';
 
 // A buyer pays the price, locks 0.1 ALGO as the NFT min balance, and pays
@@ -71,7 +72,7 @@ function requestBaseUrl(req, config, suppliedBase) {
   return normalized;
 }
 
-export function createApp({ config, collection, minter, algod }) {
+export function createApp({ config, collection, minter, algod, seeds }) {
   const app = express();
   // Remember the public origin that the browser reports when PUBLIC_BASE_URL
   // is not set. The reverse proxy may rewrite Host to an internal address.
@@ -109,6 +110,10 @@ export function createApp({ config, collection, minter, algod }) {
         sale.priceMicroAlgos + BUYER_OPT_IN_LOCK_MICRO + BUYER_FEES_MICRO
       ),
       sale,
+      seeds: {
+        assetId: String(config.seedAssetId),
+        threshold: config.seedClaimThreshold,
+      },
       demoEnabled: config.demoEnabled,
       publicBaseUrl: config.publicBaseUrl || null,
       metadataBase: config.publicBaseUrl || learnedBaseUrl || null,
@@ -201,6 +206,36 @@ export function createApp({ config, collection, minter, algod }) {
       );
     }
     res.json(await minter.holdingsFor(address, assetIds));
+  });
+
+  // ----- wallet seed profile and seed token withdrawals -----
+  app.get('/api/profile/:address', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await seeds.profileFor(req.params.address));
+  });
+
+  app.post('/api/profile/:address/seeds', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    res.json(await seeds.addSeeds(req.params.address, body.amount));
+  });
+
+  app.post('/api/seeds/claim/prepare', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    res.json(await seeds.prepareClaim({ address: body.address }));
+  });
+
+  app.post('/api/seeds/claim/submit', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    res.json(await seeds.submitClaim({ claimId: body.claimId, signedTxns: body.signedTxns }));
+  });
+
+  app.post('/api/seeds/claim/cancel', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    res.json(await seeds.cancelClaim({ claimId: body.claimId }));
   });
 
   // ----- NFT media and ARC-3 metadata (the URLs stored in each ASA) -----
@@ -304,8 +339,18 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     treasury,
     salePriceMicroAlgos: config.salePriceMicroAlgos,
   });
-  const app = createApp({ config, collection, minter, algod });
-  return { config, collection, algod, store, minter, app, treasury };
+  const seeds = createSeedKeeper({
+    store,
+    algod,
+    network: config.network,
+    treasury,
+    assetId: config.seedAssetId,
+    threshold: config.seedClaimThreshold,
+    rateBurst: config.seedRateBurst,
+    ratePerMinute: config.seedRatePerMinute,
+  });
+  const app = createApp({ config, collection, minter, algod, seeds });
+  return { config, collection, algod, store, minter, seeds, app, treasury };
 }
 
 function loadDotEnvIfPresent() {
@@ -326,6 +371,9 @@ if (isMain) {
     const sale = minter.saleInfo();
     console.log(
       `Treasury: ${treasury ? treasury.address : 'not set'} | Price: ${sale.priceMicroAlgos / 1e6} ALGO | Minted: ${sale.mintedCount}/${collection.total}`
+    );
+    console.log(
+      `Seeds: 1 seed = 1 token | Min withdrawal: ${config.seedClaimThreshold} seeds | Rate: ${config.seedRatePerMinute}/min (burst ${config.seedRateBurst}) | ASA #${config.seedAssetId}`
     );
     console.log(
       `Demo mode: ${config.demoEnabled ? 'on' : 'off'} | Ledger: ${store.remote ? 'online (Upstash)' : config.dataFile}`

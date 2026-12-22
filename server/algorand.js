@@ -98,6 +98,43 @@ export async function buildSaleGroup(algod, { buyer, treasuryAddress, assetId, p
 }
 
 /**
+ * Build the transactions for one seed token collection. The holder signs an
+ * opt-in only when they do not hold the seed token yet; the treasury signs
+ * the seed transfer. Both share one group ID when two transactions are needed.
+ */
+export async function buildSeedClaimGroup(algod, { holder, treasuryAddress, assetId, amountBase, needsOptIn }) {
+  const suggestedParams = await algod.getTransactionParams().do();
+  const txns = [];
+  let optIn = null;
+  if (needsOptIn) {
+    optIn = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
+      sender: holder,
+      receiver: holder,
+      amount: 0n,
+      assetIndex: BigInt(assetId),
+      suggestedParams,
+    });
+    txns.push(optIn);
+  }
+  const transfer = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
+    sender: treasuryAddress,
+    receiver: holder,
+    amount: BigInt(amountBase),
+    assetIndex: BigInt(assetId),
+    suggestedParams,
+  });
+  txns.push(transfer);
+  if (txns.length > 1) algosdk.assignGroupID(txns);
+  return {
+    optIn,
+    transfer,
+    optInBase64: optIn ? Buffer.from(algosdk.encodeUnsignedTransaction(optIn)).toString('base64') : null,
+    transferBase64: Buffer.from(algosdk.encodeUnsignedTransaction(transfer)).toString('base64'),
+    groupId: transfer.group && transfer.group.length ? Buffer.from(transfer.group).toString('base64') : null,
+  };
+}
+
+/**
  * Check that a wallet-signed blob is exactly the transaction the server built.
  * The transaction ID is a hash of the canonical transaction bytes, so matching
  * it (plus the sender) guarantees every field is unchanged.
@@ -253,6 +290,44 @@ export async function getAccountAssets(algod, address) {
     const status = statusOf(err);
     const message = String(err?.message || '');
     if (status === 404 || /account not found/i.test(message)) return [];
+    throw err;
+  }
+}
+
+/** Parameters of one ASA on the node's network, or exists:false when missing. */
+export async function getAssetInfo(algod, assetId) {
+  try {
+    const info = await algod.getAssetByID(Number(assetId)).do();
+    const params = info?.params || {};
+    return {
+      exists: true,
+      decimals: Number(params.decimals ?? 0),
+      name: String(params.name || ''),
+      unitName: String(params.unitName || params['unit-name'] || ''),
+    };
+  } catch (err) {
+    const status = statusOf(err);
+    const message = String(err?.message || '');
+    if (status === 404 || /asset does not exist/i.test(message)) {
+      return { exists: false, decimals: 0, name: '', unitName: '' };
+    }
+    throw err;
+  }
+}
+
+/** Opt-in status and base-unit balance for one ASA in one wallet. */
+export async function getAccountAssetBalance(algod, address, assetId) {
+  try {
+    const info = await algod.accountInformation(address).do();
+    const hit = (info.assets || []).find(
+      (asset) => String(asset.assetId ?? asset['asset-id']) === String(assetId)
+    );
+    if (!hit) return { optedIn: false, amount: 0n };
+    return { optedIn: true, amount: BigInt(hit.amount ?? 0) };
+  } catch (err) {
+    const status = statusOf(err);
+    const message = String(err?.message || '');
+    if (status === 404 || /account not found/i.test(message)) return { optedIn: false, amount: 0n };
     throw err;
   }
 }
