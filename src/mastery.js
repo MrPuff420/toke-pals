@@ -7,6 +7,8 @@
 import {
   BATTLE_COOLDOWN_MINUTES,
   BATTLE_COOLDOWN_MS,
+  BATTLE_WIN_SEEDS,
+  BATTLE_WIN_SEEDS_PER_LEVEL,
   COOLDOWN_HOURS,
   HOLO_COOLDOWN_FACTOR,
   LEVELS_PER_COOLDOWN,
@@ -16,6 +18,7 @@ import {
   MASTERY_TITLES,
   MASTERY_XP,
   STICKER_FLING_LIVES,
+  battleWinSeedsForLevel,
   bonusPctForLevel,
   holoCooldownMs,
   levelForXp,
@@ -26,6 +29,8 @@ import {
 export {
   BATTLE_COOLDOWN_MINUTES,
   BATTLE_COOLDOWN_MS,
+  BATTLE_WIN_SEEDS,
+  BATTLE_WIN_SEEDS_PER_LEVEL,
   COOLDOWN_HOURS,
   HOLO_COOLDOWN_FACTOR,
   LEVELS_PER_COOLDOWN,
@@ -35,6 +40,7 @@ export {
   MASTERY_TITLES,
   MASTERY_XP,
   STICKER_FLING_LIVES,
+  battleWinSeedsForLevel,
   bonusPctForLevel,
   holoCooldownMs,
   levelForXp,

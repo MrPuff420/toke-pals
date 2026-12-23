@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BATTLE_COOLDOWN_MINUTES, MASTERY_MAX, levelForXp, restLabel } from './mastery.js';
+import { BATTLE_COOLDOWN_MINUTES, MASTERY_MAX, battleWinSeedsForLevel, levelForXp, restLabel } from './mastery.js';
 
 const pad = (n) => String(n).padStart(3, '0');
 
@@ -136,7 +136,7 @@ export default function Battle({
   const losses = Number(entry?.losses) || 0;
   const streak = Number(entry?.streak) || 0;
   const bestStreak = Number(entry?.bestStreak) || 0;
-  const winReward = Math.max(1, Math.floor(Number(config?.battle?.winSeeds) || 10));
+  const winReward = battleWinSeedsForLevel(info.level);
   const battleUntil = entry?.battleCooldownUntil ? Date.parse(entry.battleCooldownUntil) : NaN;
   const battleCooldownMs = Number.isFinite(battleUntil) && battleUntil > clock ? battleUntil - clock : 0;
   const onCooldown = battleCooldownMs > 0;
@@ -174,9 +174,10 @@ export default function Battle({
         <span className="kicker">AI battles</span>
         <h2 id="battle-title">Battle your leveled pals. Win HSED.</h2>
         <p className="section-lead">
-          Sticker Fling levels your cards. Pick a leveled card you own, fight an AI rival, and win
-          HSED. Wins and losses go on the card&apos;s record. Each card rests {BATTLE_COOLDOWN_MINUTES}{' '}
-          minutes between fights. Hologram cards rest half as long. The level cap is {MASTERY_MAX}.
+                            Sticker Fling levels your cards. Pick a leveled card you own, fight an AI rival, and win
+                  HSED. Higher card levels pay more HSED per win. Wins and losses go on the card&apos;s record.
+                  Each card rests {BATTLE_COOLDOWN_MINUTES}{' '}
+                  minutes between fights. Hologram cards rest half as long. The level cap is {MASTERY_MAX}.
         </p>
       </div>
 
@@ -274,7 +275,7 @@ export default function Battle({
                 <p>
                   {mode === 'demo'
                     ? 'Demo battle: the server keeps the record, with no HSED reward, no wallet and no chain update.'
-                    : `Win: +${winReward} HSED added to your wallet seed balance. Loss: no HSED. The server checks your wallet holds this card, and the treasury writes the new record into the NFT.`}
+                    : `Win at Lv ${info.level}: +${winReward} HSED added to your wallet seed balance. Each level adds +2 HSED. Loss: no HSED. The server checks your wallet holds this card, and the treasury writes the new record into the NFT.`}
                 </p>
                 <p>Each card needs {BATTLE_COOLDOWN_MINUTES} minutes between fights. Hologram cards need half that time.</p>
                 {onCooldown && (

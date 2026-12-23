@@ -16,6 +16,8 @@ export const LEVEL_COOLDOWN_MS = COOLDOWN_HOURS * 60 * 60 * 1000;
 export const STICKER_FLING_LIVES = 3; // lives in each Sticker Fling run
 export const BATTLE_COOLDOWN_MINUTES = 60; // minutes between fights for one card
 export const BATTLE_COOLDOWN_MS = BATTLE_COOLDOWN_MINUTES * 60 * 1000;
+export const BATTLE_WIN_SEEDS = 10; // HSED for an AI battle win at level 1
+export const BATTLE_WIN_SEEDS_PER_LEVEL = 2; // extra HSED for each level above 1
 export const HOLO_COOLDOWN_FACTOR = 0.5; // hologram cards rest half as long
 
 export function holoCooldownMs(baseMs, holo) {
@@ -37,6 +39,12 @@ export function restLabel(ms) {
 
 export function bonusPctForLevel(level) {
   return Math.round(Math.max(0, (Number(level) || 1) - 1) * MASTERY_BONUS * 100);
+}
+
+/** HSED for one AI battle win: a base reward, plus extra for each level above 1. */
+export function battleWinSeedsForLevel(rawLevel) {
+  const level = Math.max(1, Math.min(MASTERY_MAX, Math.floor(Number(rawLevel) || 1)));
+  return BATTLE_WIN_SEEDS + (level - 1) * BATTLE_WIN_SEEDS_PER_LEVEL;
 }
 
 export function levelForXp(rawXp) {

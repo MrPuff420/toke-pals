@@ -1513,6 +1513,35 @@ try {
   assert.equal(winNote.properties.xp, 0);
   assert.equal(winNote.properties.level, 1);
 
+  // A higher-level card wins more HSED for the same win.
+  battleNow += BATTLE_COOLDOWN_MS + 1;
+  const levelSix = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+    amount: 500,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(levelSix.progress.level, 3, 'card 6 levels up to Lv 3');
+  const leveledWin = await battle.fight({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(leveledWin.won, true);
+  assert.equal(leveledWin.player.level, 3);
+  assert.equal(leveledWin.seedReward.amount, 14, 'a Lv 3 win pays 14 HSED');
+  assert.equal(leveledWin.seedReward.balance, 24, 'the higher reward lands in the seed profile');
+  assert.equal(battleStore.state.profiles[battleHolder].seeds, 24);
+  // Reset card 6 for the XP tests below.
+  battleStore.state.progress['6'] = {
+    ...battleStore.state.progress['6'],
+    xp: 0,
+    levelsGained: 0,
+    battleCooldownUntil: 0,
+  };
+
   // Sticker Fling XP is the only thing that levels a card.
   const sentBeforeXp = sent.length;
   const xpUp = await battle.addXp({

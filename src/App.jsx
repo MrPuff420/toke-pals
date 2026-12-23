@@ -919,7 +919,7 @@ const CARD_POWERS = [
   {
     tag: '05 · AI battles',
     title: 'Fight for HSED',
-    text: 'Battle any leveled card you own against an AI rival. Wins earn HSED, and wins and losses go on the card record. Higher levels make cards stronger in a fight. The treasury writes the record into the NFT note.',
+    text: 'Battle any leveled card you own against an AI rival. Wins earn HSED, and higher card levels pay more HSED per win. Wins and losses go on the card record. Higher levels make cards stronger in a fight. The treasury writes the record into the NFT note.',
   },
 ];
 

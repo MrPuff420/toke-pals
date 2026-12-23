@@ -15,7 +15,7 @@ import { MASTERY_MAX } from '../shared/mastery.js';
 import { loadConfig, ROOT } from './config.js';
 import { AppError, errorPayload } from './errors.js';
 import { createMinter } from './mint.js';
-import { createBattleManager, BATTLE_WIN_SEEDS } from './battles.js';
+import { createBattleManager, BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_PER_LEVEL } from './battles.js';
 import { createSeedKeeper } from './seeds.js';
 import { createStore, createUpstashRemote } from './store.js';
 
@@ -119,6 +119,7 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
       },
       battle: {
         winSeeds: BATTLE_WIN_SEEDS,
+        winSeedsPerLevel: BATTLE_WIN_SEEDS_PER_LEVEL,
         maxLevel: MASTERY_MAX,
       },
       demoEnabled: config.demoEnabled,

@@ -8,10 +8,23 @@ import {
   isValidAddress,
   submitGroupAndConfirm,
 } from './algorand.js';
-import { levelForXp, restLabel, holoCooldownMs, BATTLE_COOLDOWN_MS, LEVELS_PER_COOLDOWN, LEVEL_COOLDOWN_MS, MASTERY_MAX, MASTERY_XP } from '../shared/mastery.js';
+import {
+  levelForXp,
+  restLabel,
+  holoCooldownMs,
+  BATTLE_COOLDOWN_MS,
+  BATTLE_WIN_SEEDS,
+  BATTLE_WIN_SEEDS_PER_LEVEL,
+  battleWinSeedsForLevel,
+  LEVELS_PER_COOLDOWN,
+  LEVEL_COOLDOWN_MS,
+  MASTERY_MAX,
+  MASTERY_XP,
+} from '../shared/mastery.js';
+
+export { BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_PER_LEVEL, battleWinSeedsForLevel };
 
 const MAX_XP_PER_REPORT = 500;
-export const BATTLE_WIN_SEEDS = 10;
 
 const EMPTY_PROGRESS = Object.freeze({
   xp: 0,
@@ -254,7 +267,8 @@ export function simulateBattle(player, enemy, rng = () => 0.5) {
  * ARC-69 NFT's on-chain note. Real cards need a wallet address that holds the
  * matching ASA. Demo cards only update the server ledger. Battle outcomes are
  * resolved here, so the browser cannot claim wins or XP. Winning a real battle
- * adds HSED to the wallet seed balance; battles never change a card's level.
+ * adds HSED to the wallet seed balance, and higher card levels pay more HSED;
+ * battles never change a card's level.
  */
 export function createBattleManager({
   store,
@@ -645,8 +659,9 @@ export function createBattleManager({
     if (mode === 'real' && result.won) {
       try {
         if (!seeds) throw new Error('Seed rewards are not set up.');
-        const profile = await seeds.awardSeeds(address, BATTLE_WIN_SEEDS);
-        seedReward = { amount: BATTLE_WIN_SEEDS, balance: profile.seeds, error: null };
+        const winSeeds = battleWinSeedsForLevel(result.player.level);
+        const profile = await seeds.awardSeeds(address, winSeeds);
+        seedReward = { amount: winSeeds, balance: profile.seeds, error: null };
       } catch (err) {
         seedReward = {
           amount: 0,
