@@ -8,10 +8,18 @@ function algodStatus(err) {
   return err?.status ?? err?.response?.status ?? err?.statusCode ?? null;
 }
 
+/** True when a node refused a request with quota or rate-limit text. */
+function isQuotaMessage(err) {
+  const message = `${err?.message || ''} ${err?.response?.text || ''}`;
+  return /daily free api quota|quota exceeded|rate limit|too many requests|\bnwu\b/i.test(message);
+}
+
 /** True when a request did not reach the node, so another host may serve it. */
 function shouldTryNextNode(err, write) {
   const status = algodStatus(err);
-  if (status === 403 || status === 429 || status === 408) return true;
+  if (status === 402 || status === 403 || status === 408 || status === 425 || status === 429) return true;
+  if (isQuotaMessage(err)) return true;
+  // A write may already be in a node's pool, so only retry it after a clear refusal.
   if (write) return false;
   if (status !== null && status >= 500 && status <= 599) return true;
   const code = String(err?.cause?.code || err?.code || '');
@@ -24,7 +32,8 @@ function shouldTryNextNode(err, write) {
 /** How long to skip a node after a failure. Nodely sends retry-after. */
 function nodeCooldownMs(err) {
   const headers = err?.response?.headers || {};
-  const retryAfter = Number(headers['retry-after']);
+  const retryAfterKey = Object.keys(headers).find((key) => key.toLowerCase() === 'retry-after');
+  const retryAfter = Number(retryAfterKey ? headers[retryAfterKey] : 0);
   if (Number.isFinite(retryAfter) && retryAfter > 0) {
     return Math.min(24 * 60 * 60 * 1000, Math.max(30 * 1000, retryAfter * 1000));
   }
@@ -34,63 +43,107 @@ function nodeCooldownMs(err) {
   return 15 * 1000;
 }
 
+function describeNodeFailure(err) {
+  const status = algodStatus(err);
+  if (status) return isQuotaMessage(err) ? `HTTP ${status} quota` : `HTTP ${status}`;
+  return 'unreachable';
+}
+
+// Reads that every page load repeats. A short cache cuts free-node quota use
+// and lets /api/account and /api/holdings share one account lookup.
+const READ_CACHE_MS = {
+  accountInformation: 20_000,
+  getAssetByID: 5 * 60_000,
+};
+
 /**
- * Algod client with failover. Reads and transaction submits try the next
- * endpoint when a host is out of free quota, rate-limited, or unreachable.
- * A failed host is skipped for a while so later calls go straight to a
- * working node. With no fallbacks it returns a plain Algodv2 client.
+ * Algod client with failover and a short read cache. Reads and transaction
+ * submits try the next endpoint when a host is out of free quota, rate-limited,
+ * or unreachable. A failed host is skipped for a while so later calls go
+ * straight to a working node.
  */
 export function createAlgod(network) {
-  const primary = new algosdk.Algodv2(network.algodToken, network.algodServer, network.algodPort);
-  const servers = Array.isArray(network.algodFallbacks) ? network.algodFallbacks : [];
-  if (servers.length === 0) return primary;
-
-  const clients = [primary];
-  for (const server of servers) {
+  const candidates = [network.algodServer, ...(Array.isArray(network.algodFallbacks) ? network.algodFallbacks : [])];
+  const seen = new Set();
+  const clients = [];
+  const hosts = [];
+  for (const server of candidates) {
+    let parsed;
     try {
-      const parsed = new URL(server);
-      const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'http:' ? 80 : 443;
-      clients.push(new algosdk.Algodv2(network.algodToken, server, port));
+      parsed = new URL(server);
     } catch {
-      // Ignore a malformed fallback URL.
+      continue;
     }
+    if (seen.has(parsed.origin)) continue;
+    seen.add(parsed.origin);
+    const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'http:' ? 80 : 443;
+    clients.push(new algosdk.Algodv2(network.algodToken, server, port));
+    hosts.push(parsed.host);
   }
+  if (clients.length === 0) {
+    return new algosdk.Algodv2(network.algodToken, network.algodServer, network.algodPort);
+  }
+
   const downUntil = clients.map(() => 0);
-  const hosts = [network.algodServer, ...servers].map((url) => {
-    try {
-      return new URL(url).host;
-    } catch {
-      return url;
-    }
-  });
+  const lastFailure = clients.map(() => null);
+  const cache = new Map();
   let preferred = 0;
 
+  function failureInfo() {
+    return hosts
+      .map((host, index) => `${host} ${lastFailure[index] || 'cooling down'}`)
+      .join('; ');
+  }
+
+  function allNodesFailed() {
+    const err = new Error(`All Algorand nodes failed: ${failureInfo()}`);
+    err.code = 'NODE_UNAVAILABLE';
+    err.status = 502;
+    return err;
+  }
+
   async function run(method, args, write) {
-    let lastError = null;
+    const ttl = write ? 0 : READ_CACHE_MS[method] || 0;
+    const key = ttl > 0 ? `${method}:${JSON.stringify(args)}` : null;
+    if (key) {
+      const hit = cache.get(key);
+      if (hit && hit.expires > Date.now()) return hit.value;
+    }
+
     const total = clients.length;
     const now = Date.now();
+    let lastError = null;
+    let attempted = 0;
     for (let step = 0; step < total; step++) {
       const index = (preferred + step) % total;
       if (downUntil[index] > now) continue;
+      attempted += 1;
       try {
         const result = await clients[index][method](...args).do();
         preferred = index;
+        lastFailure[index] = null;
+        if (key) {
+          if (cache.size > 500) cache.clear();
+          cache.set(key, { value: result, expires: Date.now() + ttl });
+        }
         return result;
       } catch (err) {
         if (!shouldTryNextNode(err, write)) throw err;
         lastError = err;
+        lastFailure[index] = describeNodeFailure(err);
         const wasUp = downUntil[index] <= now;
         downUntil[index] = Date.now() + nodeCooldownMs(err);
         if (wasUp && process.env.SUPPRESS_ERROR_LOGS !== '1') {
           console.warn(
-            `[algod] ${hosts[index]} gave HTTP ${algodStatus(err) || 'error'}; using the next node for a while.`
+            `[algod] ${hosts[index]} gave ${lastFailure[index]}; using the next node for a while.`
           );
         }
       }
     }
+    if (attempted === 0) throw allNodesFailed();
+    if (lastError && lastFailure.every((item) => item !== null)) throw allNodesFailed();
     if (lastError) throw lastError;
-    // All nodes are cooling down: try the preferred one once anyway.
-    return clients[preferred][method](...args).do();
+    throw allNodesFailed();
   }
 
   return new Proxy(
@@ -533,5 +586,5 @@ export function friendlyNodeError(err) {
   if (/below min|minimum balance/i.test(text)) {
     return 'a wallet would drop below its minimum ALGO balance. Add ALGO and try again.';
   }
-  return text.length > 180 ? `${text.slice(0, 177).trimEnd()}…` : text;
+  return text.length > 300 ? `${text.slice(0, 297).trimEnd()}…` : text;
 }
