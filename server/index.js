@@ -39,6 +39,21 @@ function normalizeOrigin(value) {
   }
 }
 
+/** Safe node status for the config endpoint: provider name and whether a key is set, never the key. */
+function nodeStatus(config) {
+  let host = '';
+  try {
+    host = new URL(config.network.algodServer).hostname.toLowerCase();
+  } catch {
+    host = '';
+  }
+  const tatum = host === 'tatum.io' || host.endsWith('.tatum.io');
+  return {
+    provider: tatum ? 'Tatum' : config.network.customNode ? 'Custom' : 'Public Nodely',
+    keyed: Boolean(config.network.algodApiKey || config.network.algodToken),
+  };
+}
+
 function originFromReferer(value) {
   if (!value) return null;
   try {
@@ -106,6 +121,7 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
         chainId: config.network.chainId,
         explorerBase: config.network.explorerBase,
         faucetUrl: config.network.faucetUrl,
+        node: nodeStatus(config),
       },
       total: collection.total,
       mintCostMicroAlgos: String(sale.priceMicroAlgos),
