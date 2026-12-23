@@ -3,12 +3,15 @@
  * so the level shown on a card always matches the level written to its NFT.
  */
 export const MASTERY_MAX = 20;
+// XP needed for level 1..20. Levels 1-5 keep the old pace. Higher levels
+// need 25% more (Lv 6-10), 50% more (Lv 11-15) and 75% more (Lv 16-20) XP
+// per level.
 export const MASTERY_XP = [
   0, 120, 300, 600, 1000,
-  1500, 2100, 2800, 3600, 4500,
-  5500, 6600, 7800, 9100, 10500,
-  12000, 13600, 15300, 17100, 19000,
-]; // XP needed for level 1..20
+  1625, 2375, 3250, 4250, 5375,
+  6875, 8525, 10325, 12275, 14375,
+  17000, 19800, 22775, 25925, 29250,
+];
 export const MASTERY_BONUS = 0.05; // +5% Sticker Flick score per level above 1
 export const LEVELS_PER_COOLDOWN = 12; // levels a card can gain before it rests
 export const COOLDOWN_HOURS = 12;

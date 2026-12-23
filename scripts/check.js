@@ -1519,7 +1519,10 @@ try {
   assert.equal(MASTERY_XP.length, 20);
   assert.equal(levelForXp(0).level, 1);
   assert.equal(levelForXp(120).level, 2);
-  assert.equal(levelForXp(19000).level, 20);
+  assert.equal(levelForXp(1000).level, 5, 'levels 1-5 keep the old XP curve');
+  assert.equal(levelForXp(1625).level, 6, 'level 6 needs 25% more XP');
+  assert.equal(levelForXp(29250).level, 20, 'level 20 needs 75% more XP per level late');
+  assert.equal(levelForXp(29249).level, 19);
   assert.equal(levelForXp(999999).level, 20);
   assert.equal(levelForXp(999999).maxed, true);
   const capNote = collection.arc69ForMint(1, PUBLIC, {
