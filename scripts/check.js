@@ -1649,7 +1649,7 @@ try {
   assert.equal(afterRest.progress.cooldownUntil, null);
   assert.equal(afterRest.progress.levelsGained, 0, 'level counter resets after the rest');
 
-  // Losing all lives ends the run and rests that card for 12 hours.
+  // Losing all lives or clearing all 12 stages ends the run and rests that card for 12 hours.
   const runLost = await battle.reportRunLost({
     mode: 'real',
     address: battleHolder,

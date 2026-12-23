@@ -1610,6 +1610,7 @@ export default function App() {
   const seedRetryRef = useRef(null);
   const seedFlushingRef = useRef(false);
   const seedFlushAgainRef = useRef(false);
+  const xpQueueRef = useRef(Promise.resolve());
 
   const { address, connecting, connect, disconnect, signGroup } = usePeraWallet(config?.network?.chainId);
 
@@ -1746,22 +1747,24 @@ export default function App() {
       if (mode === 'real' && !address) return;
       const payload = { mode, tokenId: id, amount: gained, baseUrl: window.location.origin };
       if (mode === 'real') payload.address = address;
-      api('/api/progress/xp', { method: 'POST', body: JSON.stringify(payload) })
-        .then((result) => {
-          if (result?.progress) {
-            applyProgressEntry(id, result.progress);
-            const accepted = Math.max(0, Math.floor(Number(result.gained)));
-            if (Number.isFinite(accepted) && accepted < gained) adjustMastery(id, accepted - gained);
-          }
-        })
-        .catch((err) => {
-          if (err?.code === 'CARD_COOLDOWN' || err?.code === 'RUN_COOLDOWN') {
-            adjustMastery(id, -gained);
-            loadProgress(mode);
-            showToast('error', err.message || 'This card is resting.');
-          }
-          /* Keep local progress if the server is unavailable. */
-        });
+      const send = () =>
+        api('/api/progress/xp', { method: 'POST', body: JSON.stringify(payload) })
+          .then((result) => {
+            if (result?.progress) {
+              applyProgressEntry(id, result.progress);
+              const accepted = Math.max(0, Math.floor(Number(result.gained)));
+              if (Number.isFinite(accepted) && accepted < gained) adjustMastery(id, accepted - gained);
+            }
+          })
+          .catch((err) => {
+            if (err?.code === 'CARD_COOLDOWN' || err?.code === 'RUN_COOLDOWN') {
+              adjustMastery(id, -gained);
+              loadProgress(mode);
+              showToast('error', err.message || 'This card is resting.');
+            }
+            /* Keep local progress if the server is unavailable. */
+          });
+      xpQueueRef.current = xpQueueRef.current.then(send, send);
     },
     [mode, address, adjustMastery, applyProgressEntry, loadProgress, showToast]
   );
@@ -1772,16 +1775,19 @@ export default function App() {
       if (mode === 'real' && !address) return;
       const payload = { mode, tokenId: id, baseUrl: window.location.origin };
       if (mode === 'real') payload.address = address;
-      api('/api/progress/run-lost', { method: 'POST', body: JSON.stringify(payload) })
-        .then((result) => {
-          if (result?.progress) applyProgressEntry(id, result.progress);
-        })
-        .catch((err) => {
-          if (err?.code === 'RUN_COOLDOWN') {
-            loadProgress(mode);
-            showToast('error', err.message || 'This card is resting.');
-          }
-        });
+      const send = () =>
+        api('/api/progress/run-lost', { method: 'POST', body: JSON.stringify(payload) })
+          .then((result) => {
+            if (result?.progress) applyProgressEntry(id, result.progress);
+          })
+          .catch((err) => {
+            if (err?.code === 'RUN_COOLDOWN') {
+              loadProgress(mode);
+              showToast('error', err.message || 'This card is resting.');
+            }
+          });
+      // Wait for queued XP reports so the last stage and full-run bonus land before the rest starts.
+      xpQueueRef.current = xpQueueRef.current.then(send, send);
     },
     [mode, address, applyProgressEntry, loadProgress, showToast]
   );

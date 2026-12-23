@@ -31,6 +31,9 @@ import { playSound, unlockSound } from './sound.js';
  *
  * Starter pals play by base rules and do not earn card Mastery.
  *
+ * Clearing all twelve stages ends the run and rests that pal for 12 hours,
+ * the same as losing all three lives. Hologram cards rest half as long.
+ *
  * Art: /game/pals/<slug>.png (sticker cutouts), /game/hangouts/<slug>.jpg
  * (scenes), /game/seed.png and /game/golden-seed.png (seeds) and
  * /thumbs/<id>.jpg (card thumbnails).
@@ -943,8 +946,8 @@ export default function StickerFlick({
       setHole();
     };
 
-    /** Start (or restart) the run from stage 1 with the current card. */
-    const reportRunLoss = () => {
+    /** Rest the current card after a lost run or a full 12-stage clear. */
+    const reportRunEnd = () => {
       onRunLostRef.current?.({
         kind: g.card?.kind || 'starter',
         id: g.card?.id ?? null,
@@ -1013,7 +1016,7 @@ export default function StickerFlick({
     const failHole = () => {
       g.lives = Math.max(0, g.lives - 1);
       g.status = g.lives > 0 ? 'fail' : 'lost';
-      if (g.lives === 0) reportRunLoss();
+      if (g.lives === 0) reportRunEnd();
       g.combo = 0;
       g.pal.vx = 0;
       g.pal.vy = 0;
@@ -1037,6 +1040,7 @@ export default function StickerFlick({
         g.status = 'clear';
         g.combo = 0;
         awardXp(100); // full-run bonus
+        reportRunEnd(); // a full clear ends the run and starts the rest
         if (g.score > g.best) {
           g.best = g.score;
           writeBest(g.best);
@@ -1056,7 +1060,7 @@ export default function StickerFlick({
     };
 
     g.action = () => {
-      if (g.resting && (g.status === 'idle' || g.status === 'rest' || g.status === 'lost')) return;
+      if (g.resting && (g.status === 'idle' || g.status === 'rest' || g.status === 'lost' || g.status === 'clear')) return;
       if (g.status === 'idle' || g.status === 'clear' || g.status === 'lost') start();
       else if (g.status === 'hole') nextHole();
       else if (g.status === 'fail') retryHole();
@@ -1079,7 +1083,7 @@ export default function StickerFlick({
       g.lives = Math.max(0, g.lives - 1);
       if (g.lives === 0) {
         g.status = 'lost';
-        reportRunLoss();
+        reportRunEnd();
         g.combo = 0;
         g.stars = 0;
         g.bonus = 0;
@@ -1771,8 +1775,8 @@ export default function StickerFlick({
           Each run gives you {STICKER_FLING_LIVES} lives: a failed stage or a stage restart uses one life,
           and the run ends at 0 lives. Restart stage or a new pick replays only this stage and keeps your
           earlier progress.           Owned cards also bring a Signature Move once per stage and earn           Mastery XP
-          for a score bonus. A card rests for {COOLDOWN_HOURS} hours after it gains {LEVELS_PER_COOLDOWN} levels.
-          Hologram cards rest half as long.
+          for a score bonus. A card rests for {COOLDOWN_HOURS} hours after a full {HOLES.length}-stage run
+          or after it gains {LEVELS_PER_COOLDOWN} levels. Hologram cards rest half as long.
         </p>
       </div>
 
@@ -2033,7 +2037,7 @@ export default function StickerFlick({
               <strong className="game-title">{isCard ? 'Card resting' : 'Pal resting'}</strong>
               <p className="game-tip" aria-live="polite">
                 {activeCooldown.reason === 'run'
-                  ? `${selName} used all ${STICKER_FLING_LIVES} lives and rests for ${restLabel(activeCooldown.remainingMs)} before you can try again.`
+                  ? `${selName} finished a run and rests for ${restLabel(activeCooldown.remainingMs)} before you can try again.`
                   : `${selName} gained ${activeCooldown.levelsPerCooldown} levels and rests for ${restLabel(activeCooldown.remainingMs)}.`}
                 {' '}It cannot earn Mastery XP until the rest ends. Pick another card or starter pal above.
               </p>
@@ -2160,7 +2164,8 @@ export default function StickerFlick({
           Stage {hole + 1} of {HOLES.length}: {stage.name} — {stage.blurb} 3 stars at par {par}{' '}
           {par === 1 ? 'flick' : 'flicks'} or fewer; you get {budget}. {hud.lives} of{' '}
           {STICKER_FLING_LIVES} lives left. A failed stage or a stage restart uses one life. At 0 lives
-          the run ends and that pal rests for {COOLDOWN_HOURS} hours. Hologram cards rest half as long.
+          the run ends, and clearing all {HOLES.length} stages also ends the run. Either way that pal rests
+          for {COOLDOWN_HOURS} hours. Hologram cards rest half as long.
         </p>
         <div className="game-bar-actions">
           <button
