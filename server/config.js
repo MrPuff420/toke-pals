@@ -63,7 +63,7 @@ function cleanUrl(value) {
   return cleanEnvValue(value).replace(/\/+$/, '');
 }
 
-/** Price of one pal in microAlgos. Default is 5 ALGO. */
+/** Base price for the first price group in microAlgos. Default is 5 ALGO. */
 function parsePrice(value) {
   if (value === undefined || value === null || String(value).trim() === '') return 5_000_000;
   const price = Number(value);

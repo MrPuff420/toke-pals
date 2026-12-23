@@ -8,6 +8,7 @@ import {
   submitGroupAndConfirm,
   verifySignedTxn,
 } from './algorand.js';
+import { SALE_BASE_PRICE_MICRO_ALGOS, salePriceInfo } from '../shared/pricing.js';
 
 const PENDING_TTL_MS = 5 * 60 * 1000;
 const SUBMITTED_TTL_MS = 60 * 60 * 1000;
@@ -45,7 +46,7 @@ export function createMinter({
   algod,
   demoEnabled,
   treasury = null,
-  salePriceMicroAlgos = 5_000_000,
+  salePriceMicroAlgos = SALE_BASE_PRICE_MICRO_ALGOS, // first-group base price
   now = () => Date.now(),
 }) {
   /**
@@ -194,11 +195,11 @@ export function createMinter({
     return Object.values(store.state.assets).filter((asset) => asset && asset.assetId).length;
   }
 
-  /** Public sale status for the page and for operators. */
+  /** Public sale status for the page and for operators. Price follows real sales. */
   function saleInfo() {
     const mintedCount = mintedToTreasury();
     return {
-      priceMicroAlgos: salePriceMicroAlgos,
+      ...salePriceInfo(store.state.mints.real.length, collection.total, salePriceMicroAlgos),
       treasuryAddress: treasury ? treasury.address : null,
       mintedCount,
       ready: Boolean(treasury) && mintedCount > 0,
@@ -288,6 +289,11 @@ export function createMinter({
       if (sold >= collection.total) {
         throw new AppError(409, 'All 420 pieces have been sold. The collection is sold out.', 'SOLD_OUT');
       }
+      // The price ladder counts confirmed real sales only. Demo adoptions do not move it.
+      const salePrice =
+        mode === 'real'
+          ? salePriceInfo(store.state.mints.real.length, collection.total, salePriceMicroAlgos).priceMicroAlgos
+          : 0;
 
       if (mode === 'real') {
         if (!treasury) {
@@ -366,7 +372,7 @@ export function createMinter({
           buyer: address,
           treasuryAddress: treasury.address,
           assetId: asset.assetId,
-          priceMicroAlgos: salePriceMicroAlgos,
+          priceMicroAlgos: salePrice,
           tokenName: token.name,
         });
       } catch (err) {
@@ -380,7 +386,7 @@ export function createMinter({
         address,
         network: network.key,
         assetId: String(asset.assetId),
-        priceMicroAlgos: salePriceMicroAlgos,
+        priceMicroAlgos: salePrice,
         paymentTxnId: group.payment.txID(),
         optinTxnId: group.optIn.txID(),
         transferTxnId: group.transfer.txID(),
@@ -407,9 +413,9 @@ export function createMinter({
         // it without asking the buyer to sign it.
         groupTxns: [group.paymentBase64, group.optInBase64, group.transferBase64],
         signerIndexes: [0, 1],
-        priceMicroAlgos: String(salePriceMicroAlgos),
+        priceMicroAlgos: String(salePrice),
         // 0.1 ALGO is locked as min balance and 0.001 ALGO is the fee.
-        requiredMicroAlgos: String(salePriceMicroAlgos + 100000 + 2000),
+        requiredMicroAlgos: String(salePrice + 100000 + 2000),
         metadataUrl,
         assetUrl: metadataUrl,
         imageUrl,

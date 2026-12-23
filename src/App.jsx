@@ -8,6 +8,11 @@ import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
 import { bonusPctForLevel, levelForXp, readMastery, writeMastery } from './mastery.js';
 import { spotlightIdForDate } from './spotlight.js';
 import { buildPeraSignRequest } from './peraSign.js';
+import {
+  SALE_BASE_PRICE_MICRO_ALGOS,
+  SALE_STEP_PRICE_MICRO_ALGOS,
+  salePriceInfo,
+} from '../shared/pricing.js';
 import './styles.css';
 
 const PAGE_SIZE = 24;
@@ -41,6 +46,19 @@ function formatAlgo(micro) {
   if (micro === null || micro === undefined) return '—';
   const value = Number(micro) / 1_000_000;
   return value.toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
+
+/** Current price and ladder position, using the same helper as the server. */
+function saleInfoForConfig(config) {
+  const sale = config?.sale || {};
+  const base = Number(sale.basePriceMicroAlgos);
+  const step = Number(sale.stepPriceMicroAlgos);
+  return salePriceInfo(
+    sale.sold ?? 0,
+    sale.total ?? config?.total ?? 420,
+    Number.isFinite(base) ? base : SALE_BASE_PRICE_MICRO_ALGOS,
+    Number.isFinite(step) ? step : SALE_STEP_PRICE_MICRO_ALGOS
+  );
 }
 
 function formatDate(iso) {
@@ -502,7 +520,8 @@ function PalPod({
   const busy = mint.step !== 'idle';
   const inProgress = Boolean(state?.inProgress) && !busy;
   const demo = mode === 'demo';
-  const price = Number(config.mintCostMicroAlgos) / 1_000_000;
+  const sale = saleInfoForConfig(config);
+  const price = sale.priceAlgo;
   const requiredAlgo = Number(config.requiredSpendableMicroAlgos) / 1_000_000;
   const salesOpen = demo || Boolean(config.sale?.ready);
 
@@ -731,6 +750,12 @@ function PalPod({
           <p className="pod-next">
             {percentLabel}% of 420 · {soldOut ? 'All pals adopted' : `${remaining} pals still in the box`}
           </p>
+          {!soldOut && !demo && (
+            <p className="pod-next price-next">
+              {sale.leftAtPrice} {sale.leftAtPrice === 1 ? 'pal' : 'pals'} left at {price} ALGO
+              {sale.nextPriceAlgo === null ? ' · top price' : ` · next price ${sale.nextPriceAlgo} ALGO`}
+            </p>
+          )}
 
           {inProgress && (
             <div className="notice notice-warn" role="status">
@@ -825,7 +850,10 @@ function StatBars({ stats }) {
 }
 
 function FactsStrip({ config }) {
-  const cost = Number(config.mintCostMicroAlgos) / 1_000_000;
+  const sale = saleInfoForConfig(config);
+  const cost = sale.priceAlgo;
+  const baseCost = sale.basePriceMicroAlgos / 1_000_000;
+  const stepCost = sale.stepPriceMicroAlgos / 1_000_000;
   return (
     <section className="strip" aria-label="Collection facts">
       <div className="strip-grid">
@@ -846,8 +874,10 @@ function FactsStrip({ config }) {
         </div>
         <div className="fact fact-d">
           <span className="fact-num">{cost}</span>
-          <span className="fact-label">ALGO per pal</span>
-          <span className="fact-sub">0.1 ALGO locked for the NFT + 0.002 fees</span>
+          <span className="fact-label">ALGO per pal now</span>
+          <span className="fact-sub">
+            Starts at {baseCost} · +{stepCost} ALGO per {sale.groupSize} adopted · top {sale.maxPriceAlgo} ALGO
+          </span>
         </div>
       </div>
     </section>
@@ -855,7 +885,8 @@ function FactsStrip({ config }) {
 }
 
 function HowItWorks({ config }) {
-  const cost = Number(config.mintCostMicroAlgos) / 1_000_000;
+  const sale = saleInfoForConfig(config);
+  const cost = sale.priceAlgo;
   return (
     <section id="how" className="how">
       <div className="how-head">
@@ -880,8 +911,11 @@ function HowItWorks({ config }) {
         </article>
       </div>
       <p className="how-foot">
-        Real sales run on Algorand <strong>{config.network.label}</strong>. Each pal costs {cost} ALGO:
-        0.1 ALGO stays locked in your wallet as the NFT minimum balance and 0.002 ALGO covers network fees.
+        Real sales run on Algorand <strong>{config.network.label}</strong>. Each pal currently costs {cost} ALGO.
+        The price starts at {sale.basePriceMicroAlgos / 1_000_000} ALGO and rises by{' '}
+        {sale.stepPriceMicroAlgos / 1_000_000} ALGO every {sale.groupSize} pals adopted, up to{' '}
+        {sale.maxPriceAlgo} ALGO. 0.1 ALGO stays locked in your wallet as the NFT minimum balance and 0.002 ALGO
+        covers network fees.
         {config.network.faucetUrl && (
           <>
             {' '}Need test ALGO?{' '}
@@ -1156,7 +1190,8 @@ function PalModal({
   const closeRef = useRef(null);
   const demo = mode === 'demo';
   const explorer = config.network.explorerBase;
-  const cost = Number(config.mintCostMicroAlgos) / 1_000_000;
+  const sale = saleInfoForConfig(config);
+  const cost = sale.priceAlgo;
   const requiredAlgo = Number(config.requiredSpendableMicroAlgos) / 1_000_000;
   const salesOpen = demo || Boolean(config.sale?.ready);
   const moveInfo = signatureMoveFor(token.palSlug);
@@ -1221,6 +1256,12 @@ function PalModal({
             Still in the box. Each mint draws a random pal, so you may draw this one or any other pal
             still inside.
           </p>
+          {!demo && (
+            <p className="modal-hint">
+              {sale.leftAtPrice} {sale.leftAtPrice === 1 ? 'pal' : 'pals'} left at {sale.priceAlgo} ALGO.
+              {sale.nextPriceAlgo === null ? ' Top price is active.' : ` Next price: ${sale.nextPriceAlgo} ALGO.`}
+            </p>
+          )}
           {!demo && address && !balanceLoading && insufficient && (
             <p className="modal-hint modal-hint-warn">
               Add at least {requiredAlgo} ALGO spendable first.{' '}
@@ -1623,6 +1664,26 @@ export default function App() {
     setState(next);
     return next;
   }, []);
+
+  const loadConfig = useCallback(async () => {
+    const configQuery = encodeURIComponent(window.location.origin);
+    const cfg = await api(`/api/config?base=${configQuery}`);
+    setConfig(cfg);
+    return cfg;
+  }, []);
+
+  // Refresh the price when the page comes back to the foreground.
+  useEffect(() => {
+    const refresh = () => {
+      if (!document.hidden) loadConfig().catch(() => {});
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [loadConfig]);
 
   // Initial load: config, collection, and the active ledger.
   useEffect(() => {
@@ -2132,6 +2193,16 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ mode, address: address || undefined, baseUrl: window.location.origin }),
       });
+      if (
+        mode === 'real' &&
+        Number(prepared.priceMicroAlgos) !== Number(config.mintCostMicroAlgos)
+      ) {
+        showToast(
+          'info',
+          `The price is now ${Number(prepared.priceMicroAlgos) / 1_000_000} ALGO. Your wallet shows the current price.`
+        );
+        loadConfig().catch(() => {});
+      }
       setMint({ step: mode === 'real' ? 'signing' : 'confirming', error: null, prepared });
 
       let response;
@@ -2186,6 +2257,8 @@ export default function App() {
         record: richRecord,
       });
       if (mode === 'real') loadBalance();
+      // The next pal can cost more once this sale moves the ladder.
+      loadConfig().catch(() => {});
     } catch (err) {
       if (prepared && mode === 'real' && err?.code !== 'CONFIRMATION_TIMEOUT') {
         await api('/api/mint/cancel', {
@@ -2195,10 +2268,11 @@ export default function App() {
       }
       setMint({ step: 'idle', error: err.message || 'The purchase did not finish. Please try again.', prepared: null });
       loadState(mode).catch(() => {});
+      loadConfig().catch(() => {});
     } finally {
       mintBusyRef.current = false;
     }
-  }, [address, collection, config, handleConnect, loadBalance, loadState, mode, showToast, signGroup, state]);
+  }, [address, collection, config, handleConnect, loadBalance, loadConfig, loadState, mode, showToast, signGroup, state]);
 
   const selectTab = useCallback((key, options = {}) => {
     if (!HUB_KEYS.includes(key)) return;

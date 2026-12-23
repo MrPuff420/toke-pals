@@ -622,6 +622,12 @@ button {
   color: #6b5a94;
 }
 
+.pod-next.price-next {
+  margin-top: -6px;
+  color: #4a347a;
+  font-weight: 700;
+}
+
 .btn-adopt {
   width: 100%;
   background: var(--lime);
