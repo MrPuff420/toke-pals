@@ -659,7 +659,9 @@ export default function StickerFlick({
     if (!info || info.kind !== 'card' || !info.id) return null;
     const key = `card-${info.id}`;
     const now = Date.now();
-    const until = now + holoCooldownMs(LEVEL_COOLDOWN_MS, info.holo);
+    const endedAt = Number(info.endedAt);
+    const finish = Number.isFinite(endedAt) && endedAt > 0 ? endedAt : now;
+    const until = finish + holoCooldownMs(LEVEL_COOLDOWN_MS, info.holo);
     setLocalRest((prev) => {
       const next = { ...prev };
       for (const [name, value] of Object.entries(next)) {
@@ -1337,6 +1339,7 @@ export default function StickerFlick({
         id: g.card.id,
         slug: g.card.slug,
         holo: Boolean(g.card.holo),
+        endedAt: Date.now(),
       });
     };
 
