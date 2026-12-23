@@ -66,7 +66,12 @@ function ChainStatus({ chain, config }) {
   if (chain.status === 'queued' || chain.status === 'pending') {
     return (
       <div className="battle-chain is-pending">
-        <span>Battle saved. The on-chain update is pending.</span>
+        <span>Battle saved. Waiting for the network to confirm the NFT update.</span>
+        {chain.txId && explorer && (
+          <a href={`${explorer}/transaction/${chain.txId}`} target="_blank" rel="noreferrer">
+            View transaction →
+          </a>
+        )}
       </div>
     );
   }
@@ -124,6 +129,27 @@ export default function Battle({
     setResult(null);
     setError(null);
   }, [owned, selectedId]);
+
+  // A battle saved while the node was busy may finish its NFT update a few
+  // seconds later. Poll progress and show the confirmed state when it lands.
+  useEffect(() => {
+    if (!result || !onReloadProgress) return undefined;
+    if (result.chain?.status !== 'pending' && result.chain?.status !== 'queued') return undefined;
+    const tokenId = result.player?.tokenId;
+    const live = tokenId ? progress?.[tokenId]?.chain : null;
+    if (live && (live.status === 'confirmed' || live.status === 'failed')) {
+      const sameTx = Boolean(result.chain.txId) && live.txId === result.chain.txId;
+      const liveAt = live.at ? Date.parse(live.at) : 0;
+      const resultAt = result.chain.at ? Date.parse(result.chain.at) : 0;
+      const newer = Boolean(live.at) && liveAt >= resultAt;
+      if (sameTx || newer) {
+        setResult((prev) => (prev ? { ...prev, chain: live } : prev));
+        return undefined;
+      }
+    }
+    const timer = setInterval(() => onReloadProgress(mode), 4000);
+    return () => clearInterval(timer);
+  }, [result, progress, mode, onReloadProgress]);
 
   const selected = owned.find((token) => token.id === selectedId) || null;
   const entry = selected ? progress?.[selected.id] : null;

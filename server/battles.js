@@ -282,6 +282,10 @@ export function createBattleManager({
   rng = () => crypto.randomInt(0, 1_000_000) / 1_000_000,
 }) {
   const chainQueues = new Map();
+  const pendingWatches = new Map();
+  // ARC-69 updates confirm in a few seconds. If nodes are slow or out of
+  // quota, return "pending" quickly and finish the check in the background.
+  const ARC69_WAIT_ROUNDS = 4;
 
   function ensureProgress() {
     store.state.progress ||= {};
@@ -373,6 +377,93 @@ export function createBattleManager({
     });
   }
 
+  async function checkPendingOnce(txId) {
+    const info = await algod.pendingTransactionInformation(txId).do();
+    if (info?.confirmedRound) {
+      return { status: 'confirmed', confirmedRound: String(info.confirmedRound) };
+    }
+    if (info?.poolError) {
+      return { status: 'rejected', error: String(info.poolError).slice(0, 200) };
+    }
+    return { status: 'pending' };
+  }
+
+  /**
+   * Watch a sent ARC-69 update until the network confirms it, even if the node
+   * is rate-limited or out of quota. The result is saved in the ledger so the
+   * battle record and the NFT note stay in step.
+   */
+  function watchPending(tokenId, txId) {
+    if (!txId) return;
+    const key = `${tokenId}:${txId}`;
+    if (pendingWatches.has(key)) return;
+    const startedAt = Date.now();
+    let delay = 4000;
+    let timer = null;
+
+    const schedule = () => {
+      timer = setTimeout(check, delay);
+      if (typeof timer.unref === 'function') timer.unref();
+      pendingWatches.set(key, timer);
+    };
+
+    async function check() {
+      let state;
+      try {
+        state = await checkPendingOnce(txId);
+      } catch {
+        // Node busy, unreachable or out of quota. Back off while the server runs.
+        if (Date.now() - startedAt < 30 * 60 * 1000) {
+          delay = Math.min(60000, Math.round(delay * 1.6));
+          schedule();
+        } else {
+          pendingWatches.delete(key);
+        }
+        return;
+      }
+      const current = store.state.progress?.[String(tokenId)]?.chain;
+      if (!current || current.txId !== txId || current.status !== 'pending') {
+        pendingWatches.delete(key);
+        return;
+      }
+      try {
+        if (state.status === 'confirmed') {
+          await saveChainState(tokenId, {
+            status: 'confirmed',
+            txId,
+            confirmedRound: state.confirmedRound,
+            error: null,
+            at: new Date(now()).toISOString(),
+          });
+          pendingWatches.delete(key);
+          return;
+        }
+        if (state.status === 'rejected') {
+          await saveChainState(tokenId, {
+            status: 'failed',
+            txId,
+            confirmedRound: null,
+            error: `Algorand rejected the transaction: ${state.error}`,
+            at: new Date(now()).toISOString(),
+          });
+          pendingWatches.delete(key);
+          return;
+        }
+        if (Date.now() - startedAt < 30 * 60 * 1000) {
+          delay = Math.min(30000, Math.max(5000, delay));
+          schedule();
+        } else {
+          pendingWatches.delete(key);
+        }
+      } catch {
+        pendingWatches.delete(key);
+        /* Ledger write failed; the next progress load will resume the watch. */
+      }
+    }
+
+    schedule();
+  }
+
   /**
    * Write the latest progress into the card's ARC-69 note. Updates for one
    * token run one at a time, and each update reads the newest ledger value.
@@ -390,6 +481,7 @@ export function createBattleManager({
     const run = async () => {
       const at = new Date(now()).toISOString();
       let result;
+      let submittedTxId = null;
       try {
         if (!treasury) {
           result = {
@@ -441,7 +533,8 @@ export function createBattleManager({
           note: arc69.bytes,
         });
         const signed = algosdk.signTransaction(built.txn, treasury.sk);
-        const confirmed = await submitGroupAndConfirm(algod, [signed.blob], built.txnId, 8);
+        submittedTxId = built.txnId;
+        const confirmed = await submitGroupAndConfirm(algod, [signed.blob], built.txnId, ARC69_WAIT_ROUNDS);
         result = {
           status: 'confirmed',
           txId: built.txnId,
@@ -450,9 +543,24 @@ export function createBattleManager({
           at: new Date(now()).toISOString(),
         };
       } catch (err) {
+        if (err instanceof AppError && err.code === 'CONFIRMATION_TIMEOUT') {
+          // The transaction was sent. Keep the progress and finish confirming
+          // it in the background instead of marking the update as failed.
+          const txId = err.extra?.txId || submittedTxId;
+          result = {
+            status: 'pending',
+            txId,
+            confirmedRound: null,
+            error: null,
+            at: new Date(now()).toISOString(),
+          };
+          await saveChainState(tokenId, result);
+          watchPending(tokenId, txId);
+          return result;
+        }
         result = {
           status: 'failed',
-          txId: null,
+          txId: submittedTxId,
           confirmedRound: null,
           error: err instanceof AppError ? err.message : friendlyNodeError(err),
           at: new Date(now()).toISOString(),
@@ -473,7 +581,7 @@ export function createBattleManager({
 
   async function progressFor(rawMode) {
     const mode = normalizeMode(rawMode);
-    return store.withLock(async () => {
+    const result = await store.withLock(async () => {
       ensureProgress();
       const at = now();
       const progress = {};
@@ -491,6 +599,16 @@ export function createBattleManager({
       }
       return { mode, progress };
     });
+    // Resume any on-chain update that was still pending when the server
+    // restarted or went to sleep.
+    if (mode === 'real') {
+      for (const entry of Object.values(result.progress)) {
+        if (entry.chain?.status === 'pending' && entry.chain.txId) {
+          watchPending(entry.tokenId, entry.chain.txId);
+        }
+      }
+    }
+    return result;
   }
 
   async function addXp({ mode: rawMode, address, tokenId: rawTokenId, amount: rawAmount, baseUrl }) {
