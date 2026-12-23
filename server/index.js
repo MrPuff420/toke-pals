@@ -243,7 +243,7 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
   app.get('/api/progress', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const mode = req.query.mode === 'demo' ? 'demo' : 'real';
-    res.json(await battles.progressFor(mode));
+    res.json(await battles.progressFor(mode, req.query.address));
   });
 
   app.post('/api/progress/xp', async (req, res) => {
@@ -258,6 +258,20 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
         tokenId: body.tokenId,
         amount: body.amount,
         baseUrl,
+      })
+    );
+  });
+
+  app.post('/api/progress/run', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const mode = body.mode === 'demo' ? 'demo' : 'real';
+    res.json(
+      await battles.saveRun({
+        mode,
+        address: body.address,
+        tokenId: body.tokenId,
+        run: body.run,
       })
     );
   });

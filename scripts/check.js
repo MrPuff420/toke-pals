@@ -1972,6 +1972,85 @@ try {
   const demoProgress = await battle.progressFor('demo');
   assert.ok(demoProgress.progress['2']);
   assert.equal(demoProgress.progress['1'], undefined);
+
+  // Server keeps Sticker Flick lives and stage per card owner, with no expiry until the run ends.
+  const runSnapshot = (values = {}) => ({
+    runId: 'run-check-1',
+    hole: 2,
+    lives: 1,
+    status: 'fail',
+    flicks: 3,
+    score: 120,
+    seeds: 1,
+    totalStars: 4,
+    stars: 1,
+    bonus: 50,
+    mult: 1,
+    combo: 0,
+    moveUsed: false,
+    extraFlicks: 0,
+    moveMods: {},
+    stageSeeds: 1,
+    lastXp: 12,
+    levelUp: 0,
+    holeStart: { score: 60, seeds: 0 },
+    pal: { x: 100, y: 200, vx: 0, vy: 0, tilt: 0, pop: 0 },
+    layout: { seeds: [], golden: false, boosts: [], portalCool: 0 },
+    viewH: 2000,
+    ...values,
+  });
+  const savedRun = await battle.saveRun({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    run: runSnapshot(),
+  });
+  assert.equal(savedRun.stale, false);
+  assert.equal(savedRun.run.lives, 1);
+  assert.equal(savedRun.run.hole, 2);
+  const freshRunTry = await battle.saveRun({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    run: runSnapshot({ runId: 'run-check-2', hole: 0, lives: STICKER_FLING_LIVES, status: 'playing' }),
+  });
+  assert.equal(freshRunTry.stale, true, 'a new run cannot replace a live server run');
+  assert.equal(freshRunTry.run.runId, 'run-check-1');
+  assert.equal(freshRunTry.run.lives, 1);
+  assert.equal(freshRunTry.run.hole, 2);
+  const refillTry = await battle.saveRun({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    run: runSnapshot({ lives: STICKER_FLING_LIVES }),
+  });
+  assert.equal(refillTry.stale, true, 'a live run cannot gain lives');
+  assert.equal(refillTry.run.lives, 1);
+  battleNow += 30 * 24 * 60 * 60 * 1000;
+  const laterOwner = await battle.progressFor('real', battleHolder);
+  assert.equal(laterOwner.progress['1'].run.runId, 'run-check-1', 'a live run does not expire');
+  assert.equal(laterOwner.progress['1'].run.lives, 1);
+  const otherOwner = await battle.progressFor('real', algosdk.generateAccount().addr.toString());
+  assert.equal(otherOwner.progress['1'].run, undefined, 'runs stay private to the card owner');
+  const advancedRun = await battle.saveRun({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    run: runSnapshot({ hole: 3, lives: 1, status: 'playing' }),
+  });
+  assert.equal(advancedRun.stale, false);
+  assert.equal(advancedRun.run.hole, 3);
+  const demoRun = await battle.saveRun({
+    mode: 'demo',
+    tokenId: 2,
+    run: runSnapshot({ runId: 'demo-run-1', hole: 4, lives: 2, status: 'playing' }),
+  });
+  assert.equal(demoRun.run.hole, 4);
+  const demoRunProgress = await battle.progressFor('demo');
+  assert.equal(demoRunProgress.progress['2'].run.runId, 'demo-run-1', 'demo mode also keeps a live run');
+  await battle.reportRunLost({ mode: 'real', address: battleHolder, tokenId: 1 });
+  assert.equal(battleStore.state.progress['1'].run, undefined, 'ending the run clears the server run');
+  pass('Sticker Flick server runs: per card owner, no life refill, no expiry before run end');
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.

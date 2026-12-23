@@ -1851,7 +1851,8 @@ export default function App() {
 
   const loadProgress = useCallback(async (targetMode) => {
     try {
-      const data = await api(`/api/progress?mode=${targetMode}`);
+      const ownerQuery = targetMode === 'real' && address ? `&address=${encodeURIComponent(address)}` : '';
+      const data = await api(`/api/progress?mode=${targetMode}${ownerQuery}`);
       const map = data?.progress && typeof data.progress === 'object' ? data.progress : {};
       setProgress(map);
       setMastery((prev) => {
@@ -1871,7 +1872,7 @@ export default function App() {
     } catch {
       /* Server progress is optional; local mastery still works. */
     }
-  }, []);
+  }, [address]);
 
   const adjustMastery = useCallback((id, delta) => {
     if (!id || !delta) return;
@@ -1913,6 +1914,27 @@ export default function App() {
       xpQueueRef.current = xpQueueRef.current.then(send, send);
     },
     [mode, address, adjustMastery, applyProgressEntry, loadProgress, showToast]
+  );
+
+  const handleRunSave = useCallback(
+    (id, run) => {
+      if (!id || !run) return Promise.resolve(null);
+      if (mode === 'real' && !address) return Promise.resolve(null);
+      const payload = { mode, tokenId: id, run };
+      if (mode === 'real') payload.address = address;
+      const send = () =>
+        api('/api/progress/run', { method: 'POST', body: JSON.stringify(payload) })
+          .then((result) => {
+            // A live server run wins over a fresh or rolled-back local run.
+            if (result?.stale && result?.progress) applyProgressEntry(id, result.progress);
+            return result;
+          })
+          .catch(() => null);
+      const request = xpQueueRef.current.then(send, send);
+      xpQueueRef.current = request.then(() => undefined, () => undefined);
+      return request;
+    },
+    [mode, address, applyProgressEntry]
   );
 
   const handleRunLost = useCallback(
@@ -2841,6 +2863,7 @@ export default function App() {
                 mastery={mastery}
                 progress={progress}
                 onCardXp={handleCardXp}
+                onRunSave={handleRunSave}
                 onRunLost={handleRunLost}
                 onSeedsEarned={handleSeedsEarned}
                 playRequest={playRequest}

@@ -42,7 +42,6 @@ const BEST_KEY = 'toke-sticker-flick-best';
 const SOUND_KEY = 'toke-sticker-flick-sound';
 const REST_KEY = 'toke-sticker-flick-rest';
 const RUN_KEY = 'toke-sticker-flick-run';
-const RUN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SPARK_COLOURS = ['#c6f25a', '#ffd35c', '#ff9ec4', '#fff6e3'];
 
 /** Home Turf: a card played in its own hangout. */
@@ -147,12 +146,11 @@ function writeRest(map) {
   }
 }
 
-/** The active run lives on the device so closing the app does not refill lives. */
+/** Local cache of the active run. The server copy is the source of truth. */
 function readSavedRun(scope) {
   try {
     const raw = JSON.parse(localStorage.getItem(`${RUN_KEY}:${scope}`) || 'null');
     if (!raw || raw.version !== 1 || raw.scope !== scope || !raw.state) return null;
-    if (!Number.isFinite(Number(raw.savedAt)) || Date.now() - Number(raw.savedAt) > RUN_MAX_AGE_MS) return null;
     return raw;
   } catch {
     return null;
@@ -632,6 +630,7 @@ export default function StickerFlick({
   mastery = {},
   progress = {},
   onCardXp = null,
+  onRunSave = null,
   onRunLost = null,
   onSeedsEarned = null,
   playRequest = null,
@@ -646,6 +645,10 @@ export default function StickerFlick({
   runScopeRef.current = runScope;
   const onXpRef = useRef(onCardXp);
   onXpRef.current = onCardXp;
+  const onRunSaveRef = useRef(onRunSave);
+  onRunSaveRef.current = onRunSave;
+  const progressRef = useRef(progress);
+  progressRef.current = progress;
   const onSeedsRef = useRef(onSeedsEarned);
   onSeedsRef.current = onSeedsEarned;
   const [localRest, setLocalRest] = useState(readRest);
@@ -717,9 +720,10 @@ export default function StickerFlick({
     if (!pickId || !owned.some((card) => card.id === pickId)) {
       const saved = readSavedRun(runScope);
       const savedCard = saved && owned.find((card) => card.id === saved.cardId && !card.cooldown);
-      setPickId(savedCard ? savedCard.id : owned[0].id);
+      const runCard = owned.find((card) => !card.cooldown && progress?.[card.id]?.run?.runId);
+      setPickId(savedCard ? savedCard.id : runCard ? runCard.id : owned[0].id);
     }
-  }, [owned, pickId, runScope]);
+  }, [owned, pickId, progress, runScope]);
   const ownedSel = owned.find((c) => c.id === pickId) || null;
   const isCard = Boolean(ownedSel);
   const sel = ownedSel?.token || null;
@@ -842,6 +846,7 @@ export default function StickerFlick({
       pal: { x: 0, y: 0, vx: 0, vy: 0, tilt: 0, pop: 0 },
       palSlug: 'doobie-dog',
       card: null,
+      runId: null,
       dragging: false,
       pointer: null,
       particles: [],
@@ -875,11 +880,18 @@ export default function StickerFlick({
       if (g.soundOn) playSound(name, arg);
     };
 
-    /** Save the active run so closing the app keeps lives and stage progress. */
-    function saveRun() {
-      if (!g.card || g.card.kind !== 'card' || !g.card.id) return;
-      if (!['playing', 'fail', 'hole'].includes(g.status)) return;
-      writeSavedRun(runScopeRef.current, g.card.id, {
+    function newRunId() {
+      try {
+        if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+      } catch {
+        /* fall through */
+      }
+      return `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    function collectRunState() {
+      return {
+        runId: g.runId || null,
         hole: g.hole, lives: g.lives, status: g.status, flicks: g.flicks,
         score: g.score, seeds: g.seeds, totalStars: g.totalStars,
         stars: g.stars, bonus: g.bonus, mult: g.mult, combo: g.combo,
@@ -895,20 +907,50 @@ export default function StickerFlick({
           portalCool: g.layout.portalCool || 0,
         },
         viewH: g.viewH,
-      });
+      };
+    }
+
+    function queueRunSave(cardId, state) {
+      const request = onRunSaveRef.current?.(cardId, state);
+      if (!request || typeof request.then !== 'function') return;
+      request.then((result) => {
+        if (!result?.stale || !result.run) return;
+        if (gameRef.current !== g || !g.card || g.card.id !== cardId) return;
+        if (!['playing', 'fail', 'hole'].includes(g.status)) return;
+        adoptServerRun(result.run, cardId);
+      }).catch(() => {});
+    }
+
+    /** Save the active run locally and on the server. */
+    function saveRun() {
+      if (!g.card || g.card.kind !== 'card' || !g.card.id) return;
+      if (!['playing', 'fail', 'hole'].includes(g.status)) return;
+      if (!g.runId) g.runId = newRunId();
+      const cardId = g.card.id;
+      const state = collectRunState();
+      writeSavedRun(runScopeRef.current, cardId, state);
+      queueRunSave(cardId, state);
     }
 
     function clearRun() {
+      g.runId = null;
       if (!g.card || g.card.kind !== 'card' || !g.card.id) return;
       clearSavedRun(runScopeRef.current, g.card.id);
     }
 
-    /** Resume a saved run for the picked card. Returns false when nothing matches. */
-    function restoreRun() {
-      if (!g.card || g.card.kind !== 'card' || !g.card.id || g.resting || g.status !== 'idle') return false;
-      const saved = readSavedRun(runScopeRef.current);
-      if (!saved || saved.cardId !== g.card.id) return false;
-      const s = saved.state;
+    /** Adopt the server's live run when it is stricter or from another session. */
+    function adoptServerRun(rawRun, cardId) {
+      if (!rawRun || !g.card || g.card.id !== cardId) return false;
+      if (!['playing', 'fail', 'hole', 'idle'].includes(g.status)) return false;
+      if (!applyRunSnapshot(rawRun)) return false;
+      if (!g.runId) g.runId = newRunId();
+      writeSavedRun(runScopeRef.current, cardId, collectRunState());
+      return true;
+    }
+
+    /** Apply a run snapshot from local storage or the server. */
+    function applyRunSnapshot(s) {
+      if (!s || typeof s !== 'object') return false;
       const hole = Number(s.hole);
       const lives = Number(s.lives);
       if (
@@ -916,9 +958,9 @@ export default function StickerFlick({
         !Number.isInteger(lives) || lives < 1 || lives > STICKER_FLING_LIVES ||
         !['playing', 'fail', 'hole'].includes(s.status)
       ) {
-        clearRun();
         return false;
       }
+      g.runId = typeof s.runId === 'string' && s.runId.trim() ? s.runId.trim().slice(0, 80) : null;
       const nums = (value, fallback = 0) =>
         Number.isFinite(Number(value)) ? Math.max(0, Math.round(Number(value))) : fallback;
       g.hole = hole;
@@ -978,6 +1020,71 @@ export default function StickerFlick({
       publish();
       return true;
     }
+
+    /** Resume a saved run for the picked card. The server run wins when present. */
+    function restoreRun() {
+      if (!g.card || g.card.kind !== 'card' || !g.card.id || g.resting || g.status !== 'idle') return false;
+      const saved = readSavedRun(runScopeRef.current);
+      const savedCard = saved && saved.cardId === g.card.id ? saved : null;
+      const entryRun = progressRef.current?.[g.card.id]?.run;
+      const server = entryRun && typeof entryRun === 'object' && entryRun.runId ? entryRun : null;
+      let chosen = null;
+      let fromServer = false;
+      if (server) {
+        if (savedCard?.state && savedCard.state.runId === server.runId) {
+          const local = savedCard.state;
+          const localHole = Number(local.hole);
+          const localLives = Number(local.lives);
+          // Keep local detail only when it is not easier than the server state.
+          if (
+            Number.isInteger(localHole) &&
+            Number.isInteger(localLives) &&
+            localLives <= Number(server.lives) &&
+            localHole >= Number(server.hole)
+          ) {
+            chosen = local;
+          } else {
+            chosen = server;
+            fromServer = true;
+          }
+        } else {
+          chosen = server;
+          fromServer = true;
+        }
+      } else if (savedCard?.state) {
+        chosen = savedCard.state;
+      }
+      if (!chosen) return false;
+      if (!applyRunSnapshot(chosen)) {
+        if (!fromServer) clearRun();
+        return false;
+      }
+      if (!g.runId) g.runId = newRunId();
+      const state = collectRunState();
+      writeSavedRun(runScopeRef.current, g.card.id, state);
+      if (!fromServer) queueRunSave(g.card.id, state);
+      return true;
+    }
+
+    g.syncServerRun = () => {
+      if (!g.card || g.card.kind !== 'card' || !g.card.id) return;
+      const entryRun = progressRef.current?.[g.card.id]?.run;
+      if (!entryRun || !entryRun.runId) return;
+      if (g.status === 'idle') {
+        if (!g.resting) restoreRun();
+        return;
+      }
+      if (!['playing', 'fail', 'hole'].includes(g.status)) return;
+      const serverLives = Number(entryRun.lives);
+      const serverHole = Number(entryRun.hole);
+      if (
+        entryRun.runId !== g.runId ||
+        (Number.isInteger(serverLives) && serverLives < g.lives) ||
+        (Number.isInteger(serverHole) && serverHole > g.hole)
+      ) {
+        adoptServerRun(entryRun, g.card.id);
+      }
+    };
 
     // Current card + stage rules, read when a flick or a score happens.
     const stageNow = () => HOLES[Math.max(0, Math.min(g.hole, HOLES.length - 1))];
@@ -1121,6 +1228,7 @@ export default function StickerFlick({
 
     const start = () => {
       if (!g.ready || g.resting || !g.card) return;
+      g.runId = newRunId();
       g.hole = 0;
       g.score = 0;
       g.seeds = 0;
@@ -1828,6 +1936,12 @@ export default function StickerFlick({
   useEffect(() => {
     if (activeInfo) gameRef.current?.setCard?.(activeInfo);
   }, [activeInfo]);
+
+  // Pick up a server-stored run when progress arrives or a card is selected.
+  useEffect(() => {
+    if (!ready) return;
+    gameRef.current?.syncServerRun?.();
+  }, [progress, ready, activeInfo]);
 
   // A "Play this card" click from the card modal selects that owned card.
   useEffect(() => {

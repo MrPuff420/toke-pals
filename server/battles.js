@@ -20,11 +20,15 @@ import {
   LEVEL_COOLDOWN_MS,
   MASTERY_MAX,
   MASTERY_XP,
+  STICKER_FLING_LIVES,
 } from '../shared/mastery.js';
+import { HOLES } from '../src/flickPhysics.js';
 
 export { BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL, battleWinSeedsForLevel };
 
 const MAX_XP_PER_REPORT = 500;
+const RUN_STATUSES = new Set(['playing', 'fail', 'hole']);
+const RUN_ID_MAX = 80;
 
 const EMPTY_PROGRESS = Object.freeze({
   xp: 0,
@@ -43,6 +47,85 @@ function whole(value, fallback = 0) {
   return Number.isFinite(number) && number >= 0 ? number : fallback;
 }
 
+function finiteNumber(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function ownerForRun(mode, rawAddress) {
+  return mode === 'demo' ? 'demo' : String(rawAddress || '').trim();
+}
+
+/** Keep only the run fields the game needs, with safe ranges. */
+function cleanRun(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const hole = whole(raw.hole, -1);
+  const lives = whole(raw.lives, 0);
+  if (hole < 0 || hole >= HOLES.length || lives < 1 || lives > STICKER_FLING_LIVES) return null;
+  if (!RUN_STATUSES.has(raw.status)) return null;
+  const mm = raw.moveMods && typeof raw.moveMods === 'object' ? raw.moveMods : {};
+  const layout = raw.layout && typeof raw.layout === 'object' ? raw.layout : {};
+  const pal = raw.pal && typeof raw.pal === 'object' ? raw.pal : {};
+  const holeStart = raw.holeStart && typeof raw.holeStart === 'object' ? raw.holeStart : {};
+  return {
+    hole,
+    lives,
+    status: raw.status,
+    flicks: whole(raw.flicks),
+    score: whole(raw.score),
+    seeds: whole(raw.seeds),
+    totalStars: whole(raw.totalStars),
+    stars: whole(raw.stars),
+    bonus: whole(raw.bonus),
+    mult: finiteNumber(raw.mult, 1) > 0 ? finiteNumber(raw.mult, 1) : 1,
+    combo: whole(raw.combo),
+    moveUsed: Boolean(raw.moveUsed),
+    extraFlicks: whole(raw.extraFlicks),
+    moveMods: {
+      nextPower: finiteNumber(mm.nextPower, 1) > 0 ? finiteNumber(mm.nextPower, 1) : 1,
+      nextSugar: Boolean(mm.nextSugar),
+      nextShield: Boolean(mm.nextShield),
+      nextGrip: Boolean(mm.nextGrip),
+      nextMagnet: Boolean(mm.nextMagnet),
+      bowlPlus: whole(mm.bowlPlus),
+      bowlPull: whole(mm.bowlPull),
+      comboCap: whole(mm.comboCap, 6) || 6,
+      scoreMul: finiteNumber(mm.scoreMul, 1) > 0 ? finiteNumber(mm.scoreMul, 1) : 1,
+      nextLabel: typeof mm.nextLabel === 'string' ? mm.nextLabel.slice(0, 120) : null,
+    },
+    stageSeeds: whole(raw.stageSeeds),
+    lastXp: whole(raw.lastXp),
+    levelUp: whole(raw.levelUp),
+    holeStart: { score: whole(holeStart.score), seeds: whole(holeStart.seeds) },
+    pal: {
+      x: finiteNumber(pal.x),
+      y: finiteNumber(pal.y),
+      vx: finiteNumber(pal.vx),
+      vy: finiteNumber(pal.vy),
+      tilt: finiteNumber(pal.tilt),
+      pop: Math.max(0, Math.min(1, finiteNumber(pal.pop))),
+    },
+    layout: {
+      seeds: Array.isArray(layout.seeds) ? layout.seeds.slice(0, 12).map(Boolean) : [],
+      golden: Boolean(layout.golden),
+      boosts: Array.isArray(layout.boosts) ? layout.boosts.slice(0, 12).map(Boolean) : [],
+      portalCool: Math.max(0, finiteNumber(layout.portalCool)),
+    },
+    viewH: Math.max(0, finiteNumber(raw.viewH)),
+  };
+}
+
+function publicRun(raw) {
+  const clean = cleanRun(raw);
+  if (!clean) return null;
+  return {
+    ...clean,
+    runId: typeof raw.runId === 'string' ? raw.runId : '',
+    startedAt: raw.startedAt || null,
+    updatedAt: raw.updatedAt || null,
+  };
+}
+
 function throwIfResting(entry, field, at, code, message, tokenId, extra = {}) {
   const until = whole(entry[field]);
   if (until <= at) return;
@@ -55,7 +138,7 @@ function throwIfResting(entry, field, at, code, message, tokenId, extra = {}) {
   });
 }
 
-function publicProgress(tokenId, raw = {}, at = Date.now()) {
+function publicProgress(tokenId, raw = {}, at = Date.now(), includeRun = false) {
   const xp = whole(raw.xp);
   const info = levelForXp(xp);
   const wins = whole(raw.wins);
@@ -78,7 +161,7 @@ function publicProgress(tokenId, raw = {}, at = Date.now()) {
         at: raw.chain.at || null,
       }
     : { status: 'none', txId: null, confirmedRound: null, error: null, at: null };
-  return {
+  const progress = {
     tokenId,
     xp,
     level: info.level,
@@ -99,6 +182,11 @@ function publicProgress(tokenId, raw = {}, at = Date.now()) {
     updatedAt: raw.updatedAt || null,
     chain,
   };
+  if (includeRun) {
+    const run = publicRun(raw.run);
+    if (run) progress.run = run;
+  }
+  return progress;
 }
 
 /** Strain bonuses for AI battles. */
@@ -321,7 +409,7 @@ export function createBattleManager({
   async function entryFor(mode, tokenId) {
     return store.withLock(async () => {
       ensureProgress();
-      return publicProgress(tokenId, rawEntry(keyFor(mode, tokenId)), now());
+      return publicProgress(tokenId, rawEntry(keyFor(mode, tokenId)), now(), true);
     });
   }
 
@@ -579,8 +667,9 @@ export function createBattleManager({
     return queued;
   }
 
-  async function progressFor(rawMode) {
+  async function progressFor(rawMode, rawAddress = null) {
     const mode = normalizeMode(rawMode);
+    const owner = String(rawAddress || '').trim();
     const result = await store.withLock(async () => {
       ensureProgress();
       const at = now();
@@ -595,7 +684,8 @@ export function createBattleManager({
           tokenId = Number(key);
         }
         if (!Number.isInteger(tokenId) || tokenId < 1 || tokenId > collection.total) continue;
-        progress[tokenId] = publicProgress(tokenId, raw, at);
+        const includeRun = mode === 'demo' || Boolean(owner && raw.run?.owner === owner);
+        progress[tokenId] = publicProgress(tokenId, raw, at, includeRun);
       }
       return { mode, progress };
     });
@@ -793,6 +883,65 @@ export function createBattleManager({
     return { ...result, seedReward, progress, chain };
   }
 
+  async function saveRun({ mode: rawMode, address, tokenId: rawTokenId, run: rawRun }) {
+    const mode = normalizeMode(rawMode);
+    const tokenId = parseTokenId(rawTokenId);
+    const incoming = cleanRun(rawRun);
+    if (!incoming) throw new AppError(400, 'Run state is not valid.', 'BAD_RUN');
+    await validateOwnership(mode, tokenId, address);
+    const owner = ownerForRun(mode, address);
+    const incomingRunId = rawRun && typeof rawRun.runId === 'string'
+      ? rawRun.runId.trim().slice(0, RUN_ID_MAX)
+      : '';
+
+    return store.withLock(async () => {
+      ensureProgress();
+      const key = keyFor(mode, tokenId);
+      const at = now();
+      const iso = new Date(at).toISOString();
+      const entry = rawEntry(key);
+      const existing = entry.run && typeof entry.run === 'object' && entry.run.owner === owner
+        ? entry.run
+        : null;
+      if (
+        existing &&
+        (!incomingRunId ||
+          incomingRunId !== existing.runId ||
+          incoming.lives > whole(existing.lives) ||
+          incoming.hole < whole(existing.hole))
+      ) {
+        // A live run already exists for this owner and card. Keep its lives
+        // and stage instead of accepting a fresh or rolled-back run.
+        return {
+          mode,
+          tokenId,
+          stale: true,
+          run: publicRun(existing),
+          progress: publicProgress(tokenId, entry, at, true),
+        };
+      }
+
+      const runId = existing ? existing.runId : incomingRunId || crypto.randomUUID();
+      const stored = {
+        ...incoming,
+        runId,
+        owner,
+        startedAt: existing?.startedAt || iso,
+        updatedAt: iso,
+      };
+      entry.run = stored;
+      store.state.progress[key] = entry;
+      await store.save();
+      return {
+        mode,
+        tokenId,
+        stale: false,
+        run: publicRun(stored),
+        progress: publicProgress(tokenId, entry, at, true),
+      };
+    });
+  }
+
   async function reportRunLost({ mode: rawMode, address, tokenId: rawTokenId }) {
     const mode = normalizeMode(rawMode);
     const tokenId = parseTokenId(rawTokenId);
@@ -811,6 +960,7 @@ export function createBattleManager({
         (rest) => `This card is resting for ${rest} after a run ended.`,
         tokenId
       );
+      delete entry.run;
       entry.runCooldownUntil = at + holoCooldownMs(LEVEL_COOLDOWN_MS, collection.getToken(tokenId)?.holo);
       entry.updatedAt = new Date(at).toISOString();
       store.state.progress[key] = entry;
@@ -827,5 +977,5 @@ export function createBattleManager({
     };
   }
 
-  return { progressFor, addXp, fight, reportRunLost };
+  return { progressFor, addXp, fight, saveRun, reportRunLost };
 }
