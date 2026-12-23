@@ -662,7 +662,7 @@ function PalPod({
     <section className="pod-wrap" aria-label="Pal pod: adopt a random pal">
       <div className="pod">
         <div className="pod-head">
-          <span className="pod-brand">TOKE·BOY</span>
+          <span className="pod-brand">TOKELANDIA</span>
           <span className="pod-led"><i /> {!loaded ? 'BOOTING' : soldOut ? 'BOX EMPTY' : 'LINE OPEN'}</span>
         </div>
 
