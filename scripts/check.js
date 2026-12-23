@@ -2023,6 +2023,38 @@ try {
     };
     const confirmed = await submitGroupAndConfirm(confirmingAlgod, [new Uint8Array([1, 2, 3])], 'TESTTXID', 1);
     assert.equal(confirmed.confirmedRound, '102', 'confirmation polls the transaction and never calls statusAfterBlock');
+
+    // Keyed providers such as Tatum take the key in x-api-key, not ALGOD_TOKEN.
+    const seenKeys = [];
+    const keyNode = http.createServer((req, res) => {
+      seenKeys.push(req.headers['x-api-key']);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          'consensus-version': 'test',
+          fee: 0,
+          'genesis-hash': 'SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=',
+          'genesis-id': 'testnet-v1.0',
+          'last-round': 100,
+          'min-fee': 1000,
+        })
+      );
+    });
+    await new Promise((resolve) => keyNode.listen(0, '127.0.0.1', resolve));
+    try {
+      const keyedAlgod = createAlgod({
+        algodToken: '',
+        algodPort: keyNode.address().port,
+        algodServer: `http://127.0.0.1:${keyNode.address().port}`,
+        algodFallbacks: [],
+        algodApiKey: 'test-api-key',
+        algodApiKeyHeader: 'x-api-key',
+      });
+      await keyedAlgod.getTransactionParams().do();
+      assert.equal(seenKeys[0], 'test-api-key', 'node API key is sent in the configured header');
+    } finally {
+      await new Promise((resolve) => keyNode.close(resolve));
+    }
   } finally {
     await new Promise((resolve) => quotaNode.close(resolve));
     await new Promise((resolve) => backupNode.close(resolve));

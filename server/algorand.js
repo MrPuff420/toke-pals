@@ -67,6 +67,10 @@ export function createAlgod(network) {
   const seen = new Set();
   const clients = [];
   const hosts = [];
+  // Providers such as Tatum take the key in a header (x-api-key by default).
+  const apiHeaders = network.algodApiKey
+    ? { [network.algodApiKeyHeader || 'x-api-key']: network.algodApiKey }
+    : {};
   for (const server of candidates) {
     let parsed;
     try {
@@ -77,11 +81,11 @@ export function createAlgod(network) {
     if (seen.has(parsed.origin)) continue;
     seen.add(parsed.origin);
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'http:' ? 80 : 443;
-    clients.push(new algosdk.Algodv2(network.algodToken, server, port));
+    clients.push(new algosdk.Algodv2(network.algodToken, server, port, apiHeaders));
     hosts.push(parsed.host);
   }
   if (clients.length === 0) {
-    return new algosdk.Algodv2(network.algodToken, network.algodServer, network.algodPort);
+    return new algosdk.Algodv2(network.algodToken, network.algodServer, network.algodPort, apiHeaders);
   }
 
   const downUntil = clients.map(() => 0);

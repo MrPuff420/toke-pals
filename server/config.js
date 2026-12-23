@@ -18,7 +18,9 @@ export const NETWORKS = {
       'https://testnet-api.algonode.xyz',
       'https://testnet-api.algonode.network',
       'https://algorand-testnet.drpc.org',
+      'https://algorand-testnet-algod.gateway.tatum.io',
     ],
+    tatumServer: 'https://algorand-testnet-algod.gateway.tatum.io',
     algodPort: 443,
     explorerBase: 'https://lora.algokit.io/testnet',
     faucetUrl: 'https://bank.testnet.algorand.network/',
@@ -33,7 +35,9 @@ export const NETWORKS = {
       'https://mainnet-api.algonode.cloud',
       'https://mainnet-api.algonode.xyz',
       'https://mainnet-api.algonode.network',
+      'https://algorand-mainnet-algod.gateway.tatum.io',
     ],
+    tatumServer: 'https://algorand-mainnet-algod.gateway.tatum.io',
     algodPort: 443,
     explorerBase: 'https://lora.algokit.io/mainnet',
     faucetUrl: null,
@@ -91,8 +95,15 @@ export function loadConfig(env = process.env) {
     throw new Error(`ALGORAND_NETWORK must be "testnet" or "mainnet" (got "${networkKey}")`);
   }
 
-  const customServer = cleanUrl(env.ALGOD_SERVER);
+  const tatumKey = cleanEnvValue(env.TATUM_API_KEY);
+  const explicitServer = cleanUrl(env.ALGOD_SERVER);
+  // A Tatum key alone is enough: use Tatum's algod gateway for this network.
+  const customServer = explicitServer || (tatumKey ? base.tatumServer : '');
   const algodServer = customServer || base.algodServer;
+  const usesTatum = Boolean(base.tatumServer) && algodServer === base.tatumServer;
+  const rawApiKey = cleanEnvValue(env.ALGOD_API_KEY) || (usesTatum ? tatumKey : '');
+  const rawApiKeyHeader = cleanEnvValue(env.ALGOD_API_KEY_HEADER);
+  const algodApiKeyHeader = /^[A-Za-z0-9-]+$/.test(rawApiKeyHeader) ? rawApiKeyHeader : 'x-api-key';
   let defaultPort = base.algodPort;
   try {
     const parsed = new URL(algodServer);
@@ -118,13 +129,15 @@ export function loadConfig(env = process.env) {
     network: {
       ...base,
       algodServer,
-      // A custom node with an API token stays isolated so the token is never
-      // sent to another host. Keyless custom nodes still get the public backups.
-      algodFallbacks: (customServer && env.ALGOD_TOKEN
+      // Credentials stay isolated so a token or API key is never sent to
+      // another host. Keyless setups still get the public backups.
+      algodFallbacks: (env.ALGOD_TOKEN || rawApiKey
         ? []
         : (base.algodFallbacks || []).filter((url) => url !== algodServer)),
       algodPort: env.ALGOD_PORT ? Number(env.ALGOD_PORT) : defaultPort,
       algodToken: env.ALGOD_TOKEN || '',
+      algodApiKey: rawApiKey,
+      algodApiKeyHeader,
       customNode: Boolean(customServer),
     },
     publicBaseUrl: cleanUrl(env.PUBLIC_BASE_URL),
