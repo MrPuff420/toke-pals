@@ -137,6 +137,7 @@ export default function Battle({
   const streak = Number(entry?.streak) || 0;
   const bestStreak = Number(entry?.bestStreak) || 0;
   const winReward = battleWinSeedsForLevel(info.level);
+  const nextWinReward = info.maxed ? null : battleWinSeedsForLevel(info.level + 1);
   const battleUntil = entry?.battleCooldownUntil ? Date.parse(entry.battleCooldownUntil) : NaN;
   const battleCooldownMs = Number.isFinite(battleUntil) && battleUntil > clock ? battleUntil - clock : 0;
   const onCooldown = battleCooldownMs > 0;
@@ -275,7 +276,7 @@ export default function Battle({
                 <p>
                   {mode === 'demo'
                     ? 'Demo battle: the server keeps the record, with no HSED reward, no wallet and no chain update.'
-                    : `Win at Lv ${info.level}: +${winReward} HSED added to your wallet seed balance. Each level adds +2 HSED. Loss: no HSED. The server checks your wallet holds this card, and the treasury writes the new record into the NFT.`}
+                    : `Win at Lv ${info.level}: +${winReward} HSED added to your wallet seed balance. Rewards grow as the card levels up${nextWinReward === null ? '' : `: Lv ${info.level + 1} pays +${nextWinReward} HSED`}. Loss: no HSED. The server checks your wallet holds this card, and the treasury writes the new record into the NFT.`}
                 </p>
                 <p>Each card needs {BATTLE_COOLDOWN_MINUTES} minutes between fights. Hologram cards need half that time.</p>
                 {onCooldown && (

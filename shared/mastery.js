@@ -17,7 +17,12 @@ export const STICKER_FLING_LIVES = 3; // lives in each Sticker Fling run
 export const BATTLE_COOLDOWN_MINUTES = 60; // minutes between fights for one card
 export const BATTLE_COOLDOWN_MS = BATTLE_COOLDOWN_MINUTES * 60 * 1000;
 export const BATTLE_WIN_SEEDS = 10; // HSED for an AI battle win at level 1
-export const BATTLE_WIN_SEEDS_PER_LEVEL = 2; // extra HSED for each level above 1
+// Win reward for levels 1..20. The reward grows faster at higher levels:
+// +3 per level in Lv 2-5, +5 in Lv 6-10, +8 in Lv 11-15, +12 in Lv 16-20.
+export const BATTLE_WIN_SEEDS_BY_LEVEL = Object.freeze([
+  10, 13, 16, 19, 22, 27, 32, 37, 42, 47,
+  55, 63, 71, 79, 87, 99, 111, 123, 135, 147,
+]);
 export const HOLO_COOLDOWN_FACTOR = 0.5; // hologram cards rest half as long
 
 export function holoCooldownMs(baseMs, holo) {
@@ -41,10 +46,10 @@ export function bonusPctForLevel(level) {
   return Math.round(Math.max(0, (Number(level) || 1) - 1) * MASTERY_BONUS * 100);
 }
 
-/** HSED for one AI battle win: a base reward, plus extra for each level above 1. */
+/** HSED for one AI battle win at a card level (1..20). */
 export function battleWinSeedsForLevel(rawLevel) {
   const level = Math.max(1, Math.min(MASTERY_MAX, Math.floor(Number(rawLevel) || 1)));
-  return BATTLE_WIN_SEEDS + (level - 1) * BATTLE_WIN_SEEDS_PER_LEVEL;
+  return BATTLE_WIN_SEEDS_BY_LEVEL[level - 1];
 }
 
 export function levelForXp(rawXp) {

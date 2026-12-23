@@ -14,7 +14,7 @@ import {
   holoCooldownMs,
   BATTLE_COOLDOWN_MS,
   BATTLE_WIN_SEEDS,
-  BATTLE_WIN_SEEDS_PER_LEVEL,
+  BATTLE_WIN_SEEDS_BY_LEVEL,
   battleWinSeedsForLevel,
   LEVELS_PER_COOLDOWN,
   LEVEL_COOLDOWN_MS,
@@ -22,7 +22,7 @@ import {
   MASTERY_XP,
 } from '../shared/mastery.js';
 
-export { BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_PER_LEVEL, battleWinSeedsForLevel };
+export { BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL, battleWinSeedsForLevel };
 
 const MAX_XP_PER_REPORT = 500;
 

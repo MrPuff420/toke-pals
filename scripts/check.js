@@ -26,7 +26,7 @@ import { createBattleManager, buildBattleFighter, simulateBattle } from '../serv
 import { createStore, createUpstashRemote } from '../server/store.js';
 import { PAL_SLUGS, SIGNATURE_MOVES, signatureMoveFor, stepPal } from '../src/flickPhysics.js';
 import { buildPeraSignRequest } from '../src/peraSign.js';
-import { BATTLE_COOLDOWN_MINUTES, BATTLE_COOLDOWN_MS, COOLDOWN_HOURS, HOLO_COOLDOWN_FACTOR, LEVELS_PER_COOLDOWN, LEVEL_COOLDOWN_MS, MASTERY_MAX, MASTERY_XP, STICKER_FLING_LIVES, holoCooldownMs, levelForXp } from '../shared/mastery.js';
+import { BATTLE_COOLDOWN_MINUTES, BATTLE_COOLDOWN_MS, BATTLE_WIN_SEEDS_BY_LEVEL, COOLDOWN_HOURS, HOLO_COOLDOWN_FACTOR, LEVELS_PER_COOLDOWN, LEVEL_COOLDOWN_MS, MASTERY_MAX, MASTERY_XP, STICKER_FLING_LIVES, battleWinSeedsForLevel, holoCooldownMs, levelForXp } from '../shared/mastery.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nugz-check-'));
 const stateFile = path.join(tempDir, 'mints.json');
@@ -1531,9 +1531,26 @@ try {
   });
   assert.equal(leveledWin.won, true);
   assert.equal(leveledWin.player.level, 3);
-  assert.equal(leveledWin.seedReward.amount, 14, 'a Lv 3 win pays 14 HSED');
-  assert.equal(leveledWin.seedReward.balance, 24, 'the higher reward lands in the seed profile');
-  assert.equal(battleStore.state.profiles[battleHolder].seeds, 24);
+  assert.equal(leveledWin.seedReward.amount, 16, 'a Lv 3 win pays 16 HSED');
+  assert.equal(leveledWin.seedReward.balance, 26, 'the higher reward lands in the seed profile');
+  assert.equal(battleStore.state.profiles[battleHolder].seeds, 26);
+  assert.equal(BATTLE_WIN_SEEDS_BY_LEVEL.length, MASTERY_MAX, 'one win reward for each level');
+  for (let level = 2; level <= MASTERY_MAX; level += 1) {
+    assert.ok(
+      battleWinSeedsForLevel(level) > battleWinSeedsForLevel(level - 1),
+      `win reward grows at level ${level}`
+    );
+  }
+  for (let level = 3; level <= MASTERY_MAX; level += 1) {
+    assert.ok(
+      battleWinSeedsForLevel(level) - battleWinSeedsForLevel(level - 1) >=
+        battleWinSeedsForLevel(level - 1) - battleWinSeedsForLevel(level - 2),
+      `win reward step never drops at level ${level}`
+    );
+  }
+  assert.equal(battleWinSeedsForLevel(1), 10);
+  assert.equal(battleWinSeedsForLevel(20), 147);
+  assert.equal(battleWinSeedsForLevel(99), 147, 'win reward clamps at level 20');
   // Reset card 6 for the XP tests below.
   battleStore.state.progress['6'] = {
     ...battleStore.state.progress['6'],
