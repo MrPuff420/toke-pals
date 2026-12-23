@@ -903,22 +903,50 @@ export function createBattleManager({
       const existing = entry.run && typeof entry.run === 'object' && entry.run.owner === owner
         ? entry.run
         : null;
-      if (
-        existing &&
-        (!incomingRunId ||
-          incomingRunId !== existing.runId ||
-          incoming.lives > whole(existing.lives) ||
-          incoming.hole < whole(existing.hole))
-      ) {
-        // A live run already exists for this owner and card. Keep its lives
-        // and stage instead of accepting a fresh or rolled-back run.
-        return {
-          mode,
+      if (existing) {
+        const existingLives = whole(existing.lives);
+        const existingHole = whole(existing.hole);
+        const sameRun = Boolean(incomingRunId) && incomingRunId === existing.runId;
+        const livesGrew = incoming.lives > existingLives;
+        const stageFell = incoming.hole < existingHole;
+        const stageJumped = incoming.hole > existingHole + 1;
+        if (!sameRun || livesGrew || stageFell || stageJumped) {
+          // A live run cannot be replaced, refilled, rolled back or jumped ahead.
+          return {
+            mode,
+            tokenId,
+            stale: true,
+            run: publicRun(existing),
+            progress: publicProgress(tokenId, entry, at, true),
+          };
+        }
+      } else {
+        // A new run starts fresh, with all lives, and only while the card is
+        // not resting.
+        if (incoming.hole !== 0 || incoming.lives !== STICKER_FLING_LIVES) {
+          throw new AppError(
+            400,
+            `A new run must start at stage 1 with ${STICKER_FLING_LIVES} lives.`,
+            'BAD_RUN_START'
+          );
+        }
+        throwIfResting(
+          entry,
+          'cooldownUntil',
+          at,
+          'CARD_COOLDOWN',
+          (rest) => `This card gained ${LEVELS_PER_COOLDOWN} levels and is resting for ${rest}.`,
           tokenId,
-          stale: true,
-          run: publicRun(existing),
-          progress: publicProgress(tokenId, entry, at, true),
-        };
+          { levelsGained: whole(entry.levelsGained) }
+        );
+        throwIfResting(
+          entry,
+          'runCooldownUntil',
+          at,
+          'RUN_COOLDOWN',
+          (rest) => `This card is resting for ${rest} after a run ended.`,
+          tokenId
+        );
       }
 
       const runId = existing ? existing.runId : incomingRunId || crypto.randomUUID();
@@ -946,22 +974,30 @@ export function createBattleManager({
     const mode = normalizeMode(rawMode);
     const tokenId = parseTokenId(rawTokenId);
     await validateOwnership(mode, tokenId, address);
+    const owner = ownerForRun(mode, address);
 
     const runCooldownUntil = await store.withLock(async () => {
       ensureProgress();
       const key = keyFor(mode, tokenId);
       const at = now();
       const entry = rawEntry(key);
-      throwIfResting(
-        entry,
-        'runCooldownUntil',
-        at,
-        'RUN_COOLDOWN',
-        (rest) => `This card is resting for ${rest} after a run ended.`,
-        tokenId
+      const hasRun = Boolean(
+        entry.run && typeof entry.run === 'object' && entry.run.owner === owner
       );
+      if (!hasRun) {
+        throwIfResting(
+          entry,
+          'runCooldownUntil',
+          at,
+          'RUN_COOLDOWN',
+          (rest) => `This card is resting for ${rest} after a run ended.`,
+          tokenId
+        );
+      }
       delete entry.run;
-      entry.runCooldownUntil = at + holoCooldownMs(LEVEL_COOLDOWN_MS, collection.getToken(tokenId)?.holo);
+      // A restored run still gives the card a full rest from the moment it ends.
+      const restUntil = at + holoCooldownMs(LEVEL_COOLDOWN_MS, collection.getToken(tokenId)?.holo);
+      entry.runCooldownUntil = Math.max(whole(entry.runCooldownUntil), restUntil);
       entry.updatedAt = new Date(at).toISOString();
       store.state.progress[key] = entry;
       await store.save();

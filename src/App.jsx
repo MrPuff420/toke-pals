@@ -1929,35 +1929,52 @@ export default function App() {
             if (result?.stale && result?.progress) applyProgressEntry(id, result.progress);
             return result;
           })
-          .catch(() => null);
+          .catch((err) => {
+            if (err?.status && err.status >= 400 && err.status < 500) {
+              // The server refused this run (resting or invalid). Resync and
+              // stop retrying; only network errors are retried.
+              loadProgress(mode);
+              return { stale: true, run: null, rejected: true, code: err.code || 'RUN_REJECTED' };
+            }
+            throw err;
+          });
       const request = xpQueueRef.current.then(send, send);
       xpQueueRef.current = request.then(() => undefined, () => undefined);
       return request;
     },
-    [mode, address, applyProgressEntry]
+    [mode, address, applyProgressEntry, loadProgress]
   );
 
   const handleRunLost = useCallback(
     (id) => {
-      if (!id) return;
-      if (mode === 'real' && !address) return;
+      if (!id) return Promise.resolve(null);
+      if (mode === 'real' && !address) return Promise.resolve(null);
       const payload = { mode, tokenId: id, baseUrl: window.location.origin };
       if (mode === 'real') payload.address = address;
       const send = () =>
         api('/api/progress/run-lost', { method: 'POST', body: JSON.stringify(payload) })
           .then((result) => {
             if (result?.progress) applyProgressEntry(id, result.progress);
+            return result;
           })
           .catch((err) => {
-            if (err?.code === 'RUN_COOLDOWN') {
+            if (err?.code === 'RUN_COOLDOWN' && err?.status && err.status >= 400 && err.status < 500) {
+              // The run already ended and the card is resting. Sync and stop.
               loadProgress(mode);
-              showToast('error', err.message || 'This card is resting.');
+              return { stale: true, run: null, rejected: true, resting: true, code: err.code };
             }
+            if (err?.status && err.status >= 400 && err.status < 500) {
+              loadProgress(mode);
+              return { stale: true, run: null, rejected: true, code: err.code || 'RUN_REJECTED' };
+            }
+            throw err;
           });
       // Wait for queued XP reports so the last stage and full-run bonus land before the rest starts.
-      xpQueueRef.current = xpQueueRef.current.then(send, send);
+      const request = xpQueueRef.current.then(send, send);
+      xpQueueRef.current = request.then(() => undefined, () => undefined);
+      return request;
     },
-    [mode, address, applyProgressEntry, loadProgress, showToast]
+    [mode, address, applyProgressEntry, loadProgress]
   );
 
   useEffect(() => {

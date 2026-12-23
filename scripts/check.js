@@ -1999,15 +1999,53 @@ try {
     viewH: 2000,
     ...values,
   });
+  await assert.rejects(
+    () => battle.saveRun({ mode: 'real', address: battleHolder, tokenId: 1, run: runSnapshot({ runId: 'bad-start' }) }),
+    (err) => err.code === 'BAD_RUN_START' && err.status === 400,
+    'a new run must start at stage 1 with 3 lives'
+  );
   const savedRun = await battle.saveRun({
     mode: 'real',
     address: battleHolder,
     tokenId: 1,
-    run: runSnapshot(),
+    run: runSnapshot({ runId: 'run-check-1', hole: 0, lives: STICKER_FLING_LIVES, status: 'playing' }),
   });
   assert.equal(savedRun.stale, false);
-  assert.equal(savedRun.run.lives, 1);
-  assert.equal(savedRun.run.hole, 2);
+  assert.equal(savedRun.run.lives, STICKER_FLING_LIVES);
+  assert.equal(savedRun.run.hole, 0);
+  const nextStageRun = await battle.saveRun({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    run: runSnapshot({ runId: 'run-check-1', hole: 1, lives: STICKER_FLING_LIVES, status: 'playing' }),
+  });
+  assert.equal(nextStageRun.stale, false, 'one stage advance is accepted');
+  assert.equal(nextStageRun.run.hole, 1);
+  const jumpRunTry = await battle.saveRun({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    run: runSnapshot({ runId: 'run-check-1', hole: 3, lives: STICKER_FLING_LIVES, status: 'playing' }),
+  });
+  assert.equal(jumpRunTry.stale, true, 'a stage jump is rejected');
+  assert.equal(jumpRunTry.run.hole, 1, 'a rejected stage jump keeps the old stage');
+  const backRunTry = await battle.saveRun({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    run: runSnapshot({ runId: 'run-check-1', hole: 0, lives: STICKER_FLING_LIVES, status: 'playing' }),
+  });
+  assert.equal(backRunTry.stale, true, 'a stage rollback is rejected');
+  assert.equal(backRunTry.run.hole, 1);
+  const lostLifeRun = await battle.saveRun({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    run: runSnapshot({ runId: 'run-check-1', hole: 2, lives: 2, status: 'fail' }),
+  });
+  assert.equal(lostLifeRun.stale, false);
+  assert.equal(lostLifeRun.run.hole, 2);
+  assert.equal(lostLifeRun.run.lives, 2);
   const freshRunTry = await battle.saveRun({
     mode: 'real',
     address: battleHolder,
@@ -2016,41 +2054,82 @@ try {
   });
   assert.equal(freshRunTry.stale, true, 'a new run cannot replace a live server run');
   assert.equal(freshRunTry.run.runId, 'run-check-1');
-  assert.equal(freshRunTry.run.lives, 1);
+  assert.equal(freshRunTry.run.lives, 2);
   assert.equal(freshRunTry.run.hole, 2);
   const refillTry = await battle.saveRun({
     mode: 'real',
     address: battleHolder,
     tokenId: 1,
-    run: runSnapshot({ lives: STICKER_FLING_LIVES }),
+    run: runSnapshot({ runId: 'run-check-1', hole: 2, lives: STICKER_FLING_LIVES }),
   });
   assert.equal(refillTry.stale, true, 'a live run cannot gain lives');
-  assert.equal(refillTry.run.lives, 1);
+  assert.equal(refillTry.run.lives, 2);
   battleNow += 30 * 24 * 60 * 60 * 1000;
   const laterOwner = await battle.progressFor('real', battleHolder);
   assert.equal(laterOwner.progress['1'].run.runId, 'run-check-1', 'a live run does not expire');
-  assert.equal(laterOwner.progress['1'].run.lives, 1);
+  assert.equal(laterOwner.progress['1'].run.lives, 2);
   const otherOwner = await battle.progressFor('real', algosdk.generateAccount().addr.toString());
   assert.equal(otherOwner.progress['1'].run, undefined, 'runs stay private to the card owner');
-  const advancedRun = await battle.saveRun({
-    mode: 'real',
-    address: battleHolder,
-    tokenId: 1,
-    run: runSnapshot({ hole: 3, lives: 1, status: 'playing' }),
-  });
-  assert.equal(advancedRun.stale, false);
-  assert.equal(advancedRun.run.hole, 3);
+  // Finishing a run after coming back starts a full rest from the finish time.
+  const finishedRun = await battle.reportRunLost({ mode: 'real', address: battleHolder, tokenId: 1 });
+  assert.equal(battleStore.state.progress['1'].run, undefined, 'ending the run clears the server run');
+  assert.equal(
+    Date.parse(finishedRun.progress.runCooldownUntil) - battleNow,
+    LEVEL_COOLDOWN_MS,
+    'a finished run rests for the full cooldown'
+  );
+  await assert.rejects(
+    () => battle.saveRun({
+      mode: 'real',
+      address: battleHolder,
+      tokenId: 1,
+      run: runSnapshot({ runId: 'run-check-3', hole: 0, lives: STICKER_FLING_LIVES, status: 'playing' }),
+    }),
+    (err) => err.code === 'RUN_COOLDOWN' && err.status === 429,
+    'a new run is rejected while the card rests'
+  );
+  // A live run that somehow existed during rest still gets a full rest when it ends.
+  battleNow += 60 * 60 * 1000;
+  battleStore.state.progress['1'].run = { runId: 'run-legacy', owner: battleHolder };
+  const legacyEnd = await battle.reportRunLost({ mode: 'real', address: battleHolder, tokenId: 1 });
+  assert.equal(battleStore.state.progress['1'].run, undefined, 'a restored live run is cleared on finish');
+  assert.equal(
+    Date.parse(legacyEnd.progress.runCooldownUntil) - battleNow,
+    LEVEL_COOLDOWN_MS,
+    'finishing a restored run gives a full rest from the finish time'
+  );
+  await assert.rejects(
+    () => battle.saveRun({
+      mode: 'demo',
+      tokenId: 2,
+      run: runSnapshot({ runId: 'demo-run-bad', hole: 4, lives: 2, status: 'playing' }),
+    }),
+    (err) => err.code === 'BAD_RUN_START' && err.status === 400,
+    'demo new runs also start at stage 1 with 3 lives'
+  );
   const demoRun = await battle.saveRun({
     mode: 'demo',
     tokenId: 2,
-    run: runSnapshot({ runId: 'demo-run-1', hole: 4, lives: 2, status: 'playing' }),
+    run: runSnapshot({ runId: 'demo-run-1', hole: 0, lives: STICKER_FLING_LIVES, status: 'playing' }),
   });
-  assert.equal(demoRun.run.hole, 4);
+  assert.equal(demoRun.stale, false);
+  const demoAdvance = await battle.saveRun({
+    mode: 'demo',
+    tokenId: 2,
+    run: runSnapshot({ runId: 'demo-run-1', hole: 1, lives: 2, status: 'playing' }),
+  });
+  assert.equal(demoAdvance.stale, false);
+  assert.equal(demoAdvance.run.hole, 1);
+  const demoJump = await battle.saveRun({
+    mode: 'demo',
+    tokenId: 2,
+    run: runSnapshot({ runId: 'demo-run-1', hole: 3, lives: 2, status: 'playing' }),
+  });
+  assert.equal(demoJump.stale, true, 'demo runs reject stage jumps too');
+  assert.equal(demoJump.run.hole, 1);
   const demoRunProgress = await battle.progressFor('demo');
   assert.equal(demoRunProgress.progress['2'].run.runId, 'demo-run-1', 'demo mode also keeps a live run');
-  await battle.reportRunLost({ mode: 'real', address: battleHolder, tokenId: 1 });
-  assert.equal(battleStore.state.progress['1'].run, undefined, 'ending the run clears the server run');
-  pass('Sticker Flick server runs: per card owner, no life refill, no expiry before run end');
+  pass('Sticker Flick server runs: fresh start gated by rest and stage 1, no jumps, no life refill, no expiry, full rest after finish');
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.

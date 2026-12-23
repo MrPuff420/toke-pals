@@ -1937,6 +1937,28 @@ button {
 .hud-combo b { color: var(--ink); }
 .hud-warn { background: #ffd35c; color: var(--ink); border-color: var(--ink); }
 .hud-warn b { color: var(--ink); }
+.game-save-warning {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #ffe9a8;
+  color: var(--ink);
+  border: 3px solid var(--ink);
+  border-radius: 14px;
+  box-shadow: 4px 4px 0 var(--shadow);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-align: center;
+}
+.game-save-warning .btn { padding: 7px 10px; font-size: 0.58rem; box-shadow: 2px 2px 0 var(--shadow); }
 .game-overlay {
   position: absolute;
   inset: 0;

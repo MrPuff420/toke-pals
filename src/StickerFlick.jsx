@@ -652,9 +652,11 @@ export default function StickerFlick({
   const onSeedsRef = useRef(onSeedsEarned);
   onSeedsRef.current = onSeedsEarned;
   const [localRest, setLocalRest] = useState(readRest);
+  const [saveWarning, setSaveWarning] = useState(null);
+  const retrySaveRef = useRef(null);
   const onRunLostRef = useRef(onRunLost);
   onRunLostRef.current = (info) => {
-    if (!info || info.kind !== 'card' || !info.id) return;
+    if (!info || info.kind !== 'card' || !info.id) return null;
     const key = `card-${info.id}`;
     const now = Date.now();
     const until = now + holoCooldownMs(LEVEL_COOLDOWN_MS, info.holo);
@@ -669,7 +671,7 @@ export default function StickerFlick({
       return next;
     });
     setClock(now);
-    onRunLost?.(info.id);
+    return onRunLost?.(info.id);
   };
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {
@@ -910,15 +912,107 @@ export default function StickerFlick({
       };
     }
 
-    function queueRunSave(cardId, state) {
+    const retryJobs = new Map();
+
+    function updateSaveWarning() {
+      if (disposed) return;
+      if (!retryJobs.size) {
+        setSaveWarning(null);
+        return;
+      }
+      const hasEnd = [...retryJobs.values()].some((job) => job.kind === 'end');
+      setSaveWarning({
+        message: hasEnd
+          ? 'Run end not saved to the server. Retrying…'
+          : 'Run not saved to the server. Retrying…',
+      });
+    }
+
+    function clearRetry(key) {
+      const job = retryJobs.get(key);
+      if (!job) return;
+      if (job.timer) clearTimeout(job.timer);
+      retryJobs.delete(key);
+      updateSaveWarning();
+    }
+
+    function startRetryJob(key, kind, payload, delay = 2000) {
+      const previous = retryJobs.get(key);
+      if (previous?.timer) clearTimeout(previous.timer);
+      const job = { kind, payload, delay, timer: 0 };
+      job.timer = setTimeout(() => {
+        job.timer = 0;
+        if (disposed) return;
+        const nextDelay = Math.min(15000, Math.round(job.delay * 1.6));
+        if (job.kind === 'end') attemptRunEnd(job.payload, key, nextDelay);
+        else attemptRunSave(job.payload.cardId, job.payload.state, key, nextDelay);
+      }, delay);
+      retryJobs.set(key, job);
+      updateSaveWarning();
+    }
+
+    function retryAllNow() {
+      if (disposed) return;
+      for (const [key, job] of [...retryJobs.entries()]) {
+        if (job.timer) clearTimeout(job.timer);
+        job.timer = 0;
+        if (job.kind === 'end') attemptRunEnd(job.payload, key, 2000);
+        else attemptRunSave(job.payload.cardId, job.payload.state, key, 2000);
+      }
+    }
+    retrySaveRef.current = retryAllNow;
+
+    function attemptRunSave(cardId, state, retryKey = null, retryDelay = 2000) {
+      const key = retryKey || `save:${cardId}`;
+      if (!retryKey) clearRetry(key);
       const request = onRunSaveRef.current?.(cardId, state);
-      if (!request || typeof request.then !== 'function') return;
+      if (!request || typeof request.then !== 'function') {
+        clearRetry(key);
+        return;
+      }
       request.then((result) => {
-        if (!result?.stale || !result.run) return;
-        if (gameRef.current !== g || !g.card || g.card.id !== cardId) return;
-        if (!['playing', 'fail', 'hole'].includes(g.status)) return;
-        adoptServerRun(result.run, cardId);
-      }).catch(() => {});
+        if (result?.rejected) {
+          clearRetry(key);
+          if (!result.run) dropRun();
+          return;
+        }
+        if (result?.stale && result.run) {
+          if (gameRef.current === g && g.card && g.card.id === cardId && ['playing', 'fail', 'hole'].includes(g.status)) {
+            adoptServerRun(result.run, cardId);
+          }
+        }
+        clearRetry(key);
+      }).catch(() => {
+        if (disposed) return;
+        if (!retryKey) {
+          if (gameRef.current !== g || !g.card || g.card.id !== cardId) return;
+          if (!['playing', 'fail', 'hole'].includes(g.status)) return;
+        }
+        startRetryJob(key, 'save', { cardId, state }, retryDelay);
+      });
+    }
+
+    function attemptRunEnd(info, retryKey = null, retryDelay = 2000) {
+      const key = retryKey || `end:${info.id}`;
+      const request = onRunLostRef.current?.(info);
+      if (!request || typeof request.then !== 'function') {
+        clearRetry(key);
+        return;
+      }
+      request.then((result) => {
+        if (result?.rejected) {
+          clearRetry(key);
+          return;
+        }
+        clearRetry(key);
+      }).catch(() => {
+        if (disposed) return;
+        startRetryJob(key, 'end', info, retryDelay);
+      });
+    }
+
+    function queueRunSave(cardId, state) {
+      attemptRunSave(cardId, state);
     }
 
     /** Save the active run locally and on the server. */
@@ -935,7 +1029,27 @@ export default function StickerFlick({
     function clearRun() {
       g.runId = null;
       if (!g.card || g.card.kind !== 'card' || !g.card.id) return;
+      clearRetry(`save:${g.card.id}`);
       clearSavedRun(runScopeRef.current, g.card.id);
+    }
+
+    /** Drop an unsaved local run when the server refuses it or says the card rests. */
+    function dropRun() {
+      g.runId = null;
+      if (g.card?.kind === 'card' && g.card.id) clearSavedRun(runScopeRef.current, g.card.id);
+      if (!['playing', 'fail', 'hole'].includes(g.status)) return;
+      g.status = 'idle';
+      g.hole = 0;
+      g.lives = STICKER_FLING_LIVES;
+      g.flicks = 0;
+      g.score = 0;
+      g.seeds = 0;
+      g.combo = 0;
+      g.pal.vx = 0;
+      g.pal.vy = 0;
+      g.dragging = false;
+      g.pointer = null;
+      publish();
     }
 
     /** Adopt the server's live run when it is stricter or from another session. */
@@ -1218,7 +1332,7 @@ export default function StickerFlick({
     const reportRunEnd = () => {
       clearRun();
       if (!g.card?.id) return;
-      onRunLostRef.current?.({
+      attemptRunEnd({
         kind: 'card',
         id: g.card.id,
         slug: g.card.slug,
@@ -1926,6 +2040,11 @@ export default function StickerFlick({
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
+      for (const job of retryJobs.values()) {
+        if (job.timer) clearTimeout(job.timer);
+      }
+      retryJobs.clear();
+      if (retrySaveRef.current === retryAllNow) retrySaveRef.current = null;
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
       gameRef.current = null;
@@ -2012,6 +2131,11 @@ export default function StickerFlick({
     event.stopPropagation();
     unlockSound();
     gameRef.current?.useMove?.();
+  }, []);
+
+  const onRetryRunSave = useCallback((event) => {
+    event.stopPropagation();
+    retrySaveRef.current?.();
   }, []);
 
   const onToggleSound = useCallback((event) => {
@@ -2138,6 +2262,15 @@ export default function StickerFlick({
           </div>
           <span className="hud-pill hud-best"><b>Score</b> {hud.score}</span>
         </div>
+
+        {saveWarning && (
+          <div className="game-save-warning" role="alert">
+            <span>{saveWarning.message}</span>
+            <button type="button" className="btn btn-ink btn-sm" onClick={onRetryRunSave}>
+              Retry now
+            </button>
+          </div>
+        )}
 
         {failed && (
           <div className="game-overlay">
