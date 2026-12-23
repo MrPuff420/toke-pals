@@ -642,5 +642,12 @@ export function friendlyNodeError(err) {
   if (/below min|minimum balance/i.test(text)) {
     return 'a wallet would drop below its minimum ALGO balance. Add ALGO and try again.';
   }
+  if (
+    /all algorand nodes failed|https?:\/\//i.test(text) ||
+    /\bhttp \d{3}\b/i.test(text) ||
+    /quota|rate limit|too many requests/i.test(text)
+  ) {
+    return 'the Algorand network is busy right now. Please try again in a moment.';
+  }
   return text.length > 300 ? `${text.slice(0, 297).trimEnd()}…` : text;
 }

@@ -159,7 +159,7 @@ function publicProgress(tokenId, raw = {}, at = Date.now(), includeRun = false) 
         status: String(raw.chain.status || 'none'),
         txId: raw.chain.txId || null,
         confirmedRound: raw.chain.confirmedRound ?? null,
-        error: raw.chain.error || null,
+        error: raw.chain.error ? 'The card update did not reach the network.' : null,
         at: raw.chain.at || null,
       }
     : { status: 'none', txId: null, confirmedRound: null, error: null, at: null };
@@ -535,11 +535,14 @@ export function createBattleManager({
           return;
         }
         if (state.status === 'rejected') {
+          if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
+            console.warn('[chain] token', tokenId, 'update rejected:', state.error);
+          }
           await saveChainState(tokenId, {
             status: 'failed',
             txId,
             confirmedRound: null,
-            error: `Algorand rejected the transaction: ${state.error}`,
+            error: 'The card update did not reach the network.',
             at: new Date(now()).toISOString(),
           });
           pendingWatches.delete(key);
@@ -690,11 +693,14 @@ export function createBattleManager({
           watchPending(tokenId, txId);
           return result;
         }
+        if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
+          console.warn('[chain] token', tokenId, 'update failed:', err);
+        }
         result = {
           status: 'failed',
           txId: submittedTxId,
           confirmedRound: null,
-          error: err instanceof AppError ? err.message : friendlyNodeError(err),
+          error: 'The card update did not reach the network.',
           at: new Date(now()).toISOString(),
         };
       }

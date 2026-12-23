@@ -59,7 +59,7 @@ function ChainStatus({ chain, config, onRetry = null, retrying = false }) {
   if (chain.status === 'failed') {
     return (
       <div className="battle-chain is-failed">
-        <span>Battle saved on the server. On-chain update failed: {chain.error || 'try again later.'}</span>
+        <span>Battle saved. Card update did not go through yet. It will retry.</span>
         {onRetry && (
           <button type="button" className="btn btn-ink btn-sm" onClick={onRetry} disabled={retrying}>
             {retrying ? 'Retrying…' : 'Retry update'}
