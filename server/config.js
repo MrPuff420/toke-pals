@@ -97,13 +97,17 @@ export function loadConfig(env = process.env) {
 
   const tatumKey = cleanEnvValue(env.TATUM_API_KEY);
   const explicitServer = cleanUrl(env.ALGOD_SERVER);
-  // A Tatum key alone is enough: use Tatum's algod gateway for this network.
-  const customServer = explicitServer || (tatumKey ? base.tatumServer : '');
+  const customServer = explicitServer;
   const algodServer = customServer || base.algodServer;
   const usesTatum = Boolean(base.tatumServer) && algodServer === base.tatumServer;
   const rawApiKey = cleanEnvValue(env.ALGOD_API_KEY) || (usesTatum ? tatumKey : '');
   const rawApiKeyHeader = cleanEnvValue(env.ALGOD_API_KEY_HEADER);
   const algodApiKeyHeader = /^[A-Za-z0-9-]+$/.test(rawApiKeyHeader) ? rawApiKeyHeader : 'x-api-key';
+  const primaryHasCredentials = Boolean(env.ALGOD_TOKEN || rawApiKey);
+  const publicFallbacks = Array.isArray(base.algodFallbacks) ? base.algodFallbacks : [];
+  const keyedTatumFallback = Boolean(
+    tatumKey && base.tatumServer && !usesTatum && !primaryHasCredentials
+  );
   let defaultPort = base.algodPort;
   try {
     const parsed = new URL(algodServer);
@@ -129,11 +133,18 @@ export function loadConfig(env = process.env) {
     network: {
       ...base,
       algodServer,
-      // Credentials stay isolated so a token or API key is never sent to
-      // another host. Keyless setups still get the public backups.
-      algodFallbacks: (env.ALGOD_TOKEN || rawApiKey
+      // Free public nodes come first. A Tatum key is a keyed backup: the key
+      // goes only to Tatum, never to the free hosts, and free hosts are tried
+      // again automatically when their cooldown ends. Explicit primary
+      // credentials stay isolated on that primary node.
+      algodFallbacks: (primaryHasCredentials
         ? []
-        : (base.algodFallbacks || []).filter((url) => url !== algodServer)),
+        : publicFallbacks.filter(
+            (url) => url !== algodServer && !(keyedTatumFallback && url === base.tatumServer)
+          )),
+      algodKeyedFallbacks: (keyedTatumFallback
+        ? [{ server: base.tatumServer, apiKey: tatumKey, header: 'x-api-key' }]
+        : []),
       algodPort: env.ALGOD_PORT ? Number(env.ALGOD_PORT) : defaultPort,
       algodToken: env.ALGOD_TOKEN || '',
       algodApiKey: rawApiKey,

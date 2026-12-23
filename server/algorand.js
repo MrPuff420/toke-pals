@@ -29,11 +29,20 @@ function shouldTryNextNode(err, write) {
   );
 }
 
+/** Read one response header. algosdk stores some headers reversed (value: name). */
+function responseHeader(err, name) {
+  const wanted = name.toLowerCase();
+  const headers = err?.response?.headers || {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === wanted) return value;
+    if (String(value).toLowerCase() === wanted) return key;
+  }
+  return undefined;
+}
+
 /** How long to skip a node after a failure. Nodely sends retry-after. */
 function nodeCooldownMs(err) {
-  const headers = err?.response?.headers || {};
-  const retryAfterKey = Object.keys(headers).find((key) => key.toLowerCase() === 'retry-after');
-  const retryAfter = Number(retryAfterKey ? headers[retryAfterKey] : 0);
+  const retryAfter = Number(responseHeader(err, 'retry-after'));
   if (Number.isFinite(retryAfter) && retryAfter > 0) {
     return Math.min(24 * 60 * 60 * 1000, Math.max(30 * 1000, retryAfter * 1000));
   }
@@ -58,40 +67,68 @@ const READ_CACHE_MS = {
 
 /**
  * Algod client with failover and a short read cache. Reads and transaction
- * submits try the next endpoint when a host is out of free quota, rate-limited,
- * or unreachable. A failed host is skipped for a while so later calls go
- * straight to a working node.
+ * submits try endpoints in configured order. Free public nodes come first,
+ * then a keyed backup such as Tatum. A failed host is skipped until its
+ * cooldown ends, so the free node takes over again automatically when it
+ * recovers. Keys are sent only to the host that owns them.
  */
 export function createAlgod(network) {
-  const candidates = [network.algodServer, ...(Array.isArray(network.algodFallbacks) ? network.algodFallbacks : [])];
-  const seen = new Set();
-  const clients = [];
-  const hosts = [];
-  // Providers such as Tatum take the key in a header (x-api-key by default).
-  const apiHeaders = network.algodApiKey
+  const primaryHeaders = network.algodApiKey
     ? { [network.algodApiKeyHeader || 'x-api-key']: network.algodApiKey }
     : {};
-  for (const server of candidates) {
+  const candidates = [
+    { server: network.algodServer, token: network.algodToken || '', headers: primaryHeaders },
+    ...(Array.isArray(network.algodFallbacks)
+      ? network.algodFallbacks.map((server) => ({ server, token: '', headers: {} }))
+      : []),
+    ...(Array.isArray(network.algodKeyedFallbacks)
+      ? network.algodKeyedFallbacks
+          .filter((item) => item && item.server && item.apiKey)
+          .map((item) => ({
+            server: item.server,
+            token: '',
+            headers: { [item.header || 'x-api-key']: item.apiKey },
+          }))
+      : []),
+  ];
+  const seen = new Map();
+  const ordered = [];
+  for (const candidate of candidates) {
     let parsed;
     try {
-      parsed = new URL(server);
+      parsed = new URL(candidate.server);
     } catch {
       continue;
     }
-    if (seen.has(parsed.origin)) continue;
-    seen.add(parsed.origin);
+    const origin = parsed.origin;
+    if (seen.has(origin)) {
+      // Keep the first position, but use a duplicate's key if the first was
+      // keyless (for example a public list entry plus a keyed entry).
+      const existing = seen.get(origin);
+      if (Object.keys(existing.headers).length === 0 && Object.keys(candidate.headers).length > 0) {
+        existing.headers = candidate.headers;
+        existing.token = candidate.token || existing.token;
+      }
+      continue;
+    }
+    seen.set(origin, candidate);
+    ordered.push(candidate);
+  }
+  const clients = [];
+  const hosts = [];
+  for (const spec of ordered) {
+    const parsed = new URL(spec.server);
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'http:' ? 80 : 443;
-    clients.push(new algosdk.Algodv2(network.algodToken, server, port, apiHeaders));
+    clients.push(new algosdk.Algodv2(spec.token, spec.server, port, spec.headers));
     hosts.push(parsed.host);
   }
   if (clients.length === 0) {
-    return new algosdk.Algodv2(network.algodToken, network.algodServer, network.algodPort, apiHeaders);
+    return new algosdk.Algodv2(network.algodToken || '', network.algodServer, network.algodPort, primaryHeaders);
   }
 
   const downUntil = clients.map(() => 0);
   const lastFailure = clients.map(() => null);
   const cache = new Map();
-  let preferred = 0;
 
   function failureInfo() {
     return hosts
@@ -118,13 +155,11 @@ export function createAlgod(network) {
     const now = Date.now();
     let lastError = null;
     let attempted = 0;
-    for (let step = 0; step < total; step++) {
-      const index = (preferred + step) % total;
+    for (let index = 0; index < total; index++) {
       if (downUntil[index] > now) continue;
       attempted += 1;
       try {
         const result = await clients[index][method](...args).do();
-        preferred = index;
         lastFailure[index] = null;
         if (key) {
           if (cache.size > 500) cache.clear();

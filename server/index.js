@@ -39,18 +39,25 @@ function normalizeOrigin(value) {
   }
 }
 
-/** Safe node status for the config endpoint: provider name and whether a key is set, never the key. */
-function nodeStatus(config) {
-  let host = '';
+/** True when a node URL hosts the Tatum gateway. */
+function isTatumUrl(value) {
   try {
-    host = new URL(config.network.algodServer).hostname.toLowerCase();
+    const host = new URL(value).hostname.toLowerCase();
+    return host === 'tatum.io' || host.endsWith('.tatum.io');
   } catch {
-    host = '';
+    return false;
   }
-  const tatum = host === 'tatum.io' || host.endsWith('.tatum.io');
+}
+
+/** Safe node status for the config endpoint: provider names and key flags, never keys. */
+function nodeStatus(config) {
+  const primaryTatum = isTatumUrl(config.network.algodServer);
+  const keyedTatum = (config.network.algodKeyedFallbacks || []).some((item) => isTatumUrl(item.server));
   return {
-    provider: tatum ? 'Tatum' : config.network.customNode ? 'Custom' : 'Public Nodely',
+    provider: primaryTatum ? 'Tatum' : config.network.customNode ? 'Custom' : 'Public Nodely',
     keyed: Boolean(config.network.algodApiKey || config.network.algodToken),
+    fallback: keyedTatum ? 'Tatum' : null,
+    fallbackKeyed: keyedTatum,
   };
 }
 
