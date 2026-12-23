@@ -11,9 +11,11 @@ import {
   friendlyNodeError,
 } from './algorand.js';
 import { Collection, TOTAL_SUPPLY } from './collection.js';
+import { MASTERY_MAX } from '../shared/mastery.js';
 import { loadConfig, ROOT } from './config.js';
 import { AppError, errorPayload } from './errors.js';
 import { createMinter } from './mint.js';
+import { createBattleManager, BATTLE_WIN_SEEDS } from './battles.js';
 import { createSeedKeeper } from './seeds.js';
 import { createStore, createUpstashRemote } from './store.js';
 
@@ -72,7 +74,7 @@ function requestBaseUrl(req, config, suppliedBase) {
   return normalized;
 }
 
-export function createApp({ config, collection, minter, algod, seeds }) {
+export function createApp({ config, collection, minter, algod, seeds, battles }) {
   const app = express();
   // Remember the public origin that the browser reports when PUBLIC_BASE_URL
   // is not set. The reverse proxy may rewrite Host to an internal address.
@@ -113,6 +115,10 @@ export function createApp({ config, collection, minter, algod, seeds }) {
       seeds: {
         assetId: String(config.seedAssetId),
         threshold: config.seedClaimThreshold,
+      },
+      battle: {
+        winSeeds: BATTLE_WIN_SEEDS,
+        maxLevel: MASTERY_MAX,
       },
       demoEnabled: config.demoEnabled,
       publicBaseUrl: config.publicBaseUrl || null,
@@ -206,6 +212,57 @@ export function createApp({ config, collection, minter, algod, seeds }) {
       );
     }
     res.json(await minter.holdingsFor(address, assetIds));
+  });
+
+  // ----- card progress and AI battles -----
+  app.get('/api/progress', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const mode = req.query.mode === 'demo' ? 'demo' : 'real';
+    res.json(await battles.progressFor(mode));
+  });
+
+  app.post('/api/progress/xp', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const mode = body.mode === 'demo' ? 'demo' : 'real';
+    const baseUrl = requestBaseUrl(req, config, body.baseUrl);
+    res.json(
+      await battles.addXp({
+        mode,
+        address: body.address,
+        tokenId: body.tokenId,
+        amount: body.amount,
+        baseUrl,
+      })
+    );
+  });
+
+  app.post('/api/progress/run-lost', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const mode = body.mode === 'demo' ? 'demo' : 'real';
+    res.json(
+      await battles.reportRunLost({
+        mode,
+        address: body.address,
+        tokenId: body.tokenId,
+      })
+    );
+  });
+
+  app.post('/api/battle/fight', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const mode = body.mode === 'demo' ? 'demo' : 'real';
+    const baseUrl = requestBaseUrl(req, config, body.baseUrl);
+    res.json(
+      await battles.fight({
+        mode,
+        address: body.address,
+        tokenId: body.tokenId,
+        baseUrl,
+      })
+    );
   });
 
   // ----- wallet seed profile and seed token withdrawals -----
@@ -349,8 +406,17 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     rateBurst: config.seedRateBurst,
     ratePerMinute: config.seedRatePerMinute,
   });
-  const app = createApp({ config, collection, minter, algod, seeds });
-  return { config, collection, algod, store, minter, seeds, app, treasury };
+  const battles = createBattleManager({
+    store,
+    collection,
+    algod,
+    treasury,
+    config,
+    network: config.network,
+    seeds,
+  });
+  const app = createApp({ config, collection, minter, algod, seeds, battles });
+  return { config, collection, algod, store, minter, seeds, battles, app, treasury };
 }
 
 function loadDotEnvIfPresent() {

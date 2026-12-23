@@ -63,7 +63,7 @@ if (!baseUrl) {
   );
 }
 try {
-  collection.assertUrlFits(collection.metadataUrl(collection.total, baseUrl));
+  collection.assertUrlFits(collection.arc69AssetUrl(collection.total, baseUrl));
 } catch (err) {
   fail(err.message);
 }
@@ -81,7 +81,7 @@ console.log(`Minted:   ${collection.total - missing.length}/${collection.total}`
 console.log(`To mint:  ${target.length} pal${target.length === 1 ? '' : 's'}${limit > 0 ? ` (--limit=${limit})` : ''}`);
 if (target.length) {
   console.log(`Groups:   ${groups} (at most ${MAX_GROUP} per group)`);
-  console.log(`Example:  ${collection.metadataUrl(target[0], baseUrl)}`);
+  console.log(`Example:  ${collection.arc69AssetUrl(target[0], baseUrl)}`);
   console.log(
     `ALGO:     about ${(Number(neededMicro) / 1e6).toFixed(3)} ALGO stays locked (0.1 per ASA) plus 0.001 ALGO fee each`
   );

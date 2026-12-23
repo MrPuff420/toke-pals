@@ -230,6 +230,37 @@ export function createSeedKeeper({
     });
   }
 
+  /**
+   * Add seeds from a server-verified source such as an AI battle win. This
+   * skips the Sticker Fling report rate limit because the battle server has
+   * already checked the card owner and resolved the fight.
+   */
+  async function awardSeeds(rawAddress, rawAmount) {
+    const address = String(rawAddress || '').trim();
+    if (!isValidAddress(address)) {
+      throw new AppError(400, 'That is not a valid Algorand address.', 'BAD_ADDRESS');
+    }
+    const amount = Number(rawAmount);
+    if (!Number.isInteger(amount) || amount <= 0 || amount > MAX_SEEDS_PER_REPORT) {
+      throw new AppError(400, 'Battle seed reward must be a positive whole number.', 'BAD_SEED_AMOUNT');
+    }
+    return store.withLock(async () => {
+      if (cleanup()) await store.save();
+      const entry = profileEntry(address);
+      entry.seeds += amount;
+      await store.save();
+      return {
+        address,
+        assetId: seedAssetId,
+        accepted: amount,
+        requested: amount,
+        limited: false,
+        retryAfterSeconds: 0,
+        ...summary(entry),
+      };
+    });
+  }
+
   async function releasePending(id) {
     await store.withLock(async () => {
       ensureMaps();
@@ -362,6 +393,10 @@ export function createSeedKeeper({
         claimNumber: entry.claims.length + 1,
         // The holder signs only the opt-in, and only when they need one.
         txns: group.optInBase64 ? [group.optInBase64] : [],
+        // Include the whole atomic group so wallets such as Pera can show the
+        // treasury transfer while signing only the holder's opt-in slot.
+        groupTxns: group.optInBase64 ? [group.optInBase64, group.transferBase64] : [group.transferBase64],
+        signerIndexes: group.optInBase64 ? [0] : [],
         needsOptIn,
         network: network.key,
         expiresAt: createdAt + PENDING_TTL_MS,
@@ -514,6 +549,7 @@ export function createSeedKeeper({
   return {
     profileFor,
     addSeeds,
+    awardSeeds,
     prepareClaim,
     submitClaim,
     cancelClaim,

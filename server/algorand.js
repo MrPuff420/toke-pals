@@ -30,13 +30,14 @@ export function accountFromMnemonic(mnemonic) {
 }
 
 /**
- * Build an unsigned ASA creation transaction for one 1-of-1 NFT.
- * total=1 and decimals=0 make it a non-divisible NFT. No manager, reserve,
- * freeze or clawback addresses are set, so the asset is immutable.
+ * Build an unsigned ARC-69 ASA creation transaction for one 1-of-1 NFT.
+ * total=1 and decimals=0 make it a non-divisible NFT. The asset URL points at
+ * the image and the JSON metadata sits in the note. The treasury stays as
+ * manager so game progress can update the metadata later. Reserve, freeze and
+ * clawback remain unset.
  */
-export async function buildAssetCreateTxn(algod, { address, token, metadata, suggestedParams }) {
+export async function buildAssetCreateTxn(algod, { address, token, arc69, suggestedParams }) {
   const params = suggestedParams || (await algod.getTransactionParams().do());
-  const note = new TextEncoder().encode(token.name);
   const txn = algosdk.makeAssetCreateTxnWithSuggestedParamsFromObject({
     sender: address,
     total: 1n,
@@ -44,9 +45,36 @@ export async function buildAssetCreateTxn(algod, { address, token, metadata, sug
     defaultFrozen: false,
     assetName: token.name,
     unitName: 'TOKE',
-    assetURL: metadata.url,
-    assetMetadataHash: new Uint8Array(metadata.hash),
-    note,
+    manager: address,
+    assetURL: arc69.url,
+    assetMetadataHash: new Uint8Array(arc69.imageHash),
+    note: arc69.bytes,
+    suggestedParams: params,
+  });
+  return {
+    txn,
+    txnId: txn.txID(),
+    unsignedBase64: Buffer.from(algosdk.encodeUnsignedTransaction(txn)).toString('base64'),
+  };
+}
+
+/**
+ * Build an unsigned asset config transaction that replaces an ARC-69 note.
+ * The manager must sign it. Other asset fields stay unchanged.
+ */
+export async function buildArc69UpdateTxn(algod, { address, assetId, note, suggestedParams }) {
+  const params = suggestedParams || (await algod.getTransactionParams().do());
+  const bytes = note instanceof Uint8Array ? note : new TextEncoder().encode(String(note ?? ''));
+  if (bytes.length < 1 || bytes.length > 1024) {
+    throw new Error('ARC-69 metadata must be 1 to 1,024 bytes.');
+  }
+  const txn = algosdk.makeAssetConfigTxnWithSuggestedParamsFromObject({
+    sender: address,
+    assetIndex: BigInt(assetId),
+    manager: address,
+    // Reserve, freeze and clawback stay empty on these NFTs.
+    strictEmptyAddressChecking: false,
+    note: bytes,
     suggestedParams: params,
   });
   return {

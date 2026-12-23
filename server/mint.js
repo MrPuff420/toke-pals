@@ -83,7 +83,7 @@ export function createMinter({
   }
 
   function baseFromMetadataUrl(url) {
-    const match = /^(.*)\/m\/\d+\.json#arc3$/.exec(String(url || ''));
+    const match = /^(.*)\/(?:m\/\d+\.json#arc3|a\/\d+\.png#i)$/.exec(String(url || ''));
     return match ? match[1] : null;
   }
 
@@ -249,7 +249,7 @@ export function createMinter({
       let metadataUrl;
       let imageUrl;
       try {
-        metadataUrl = collection.assertUrlFits(collection.metadataUrl(tokenId, baseUrl));
+        metadataUrl = collection.assertUrlFits(collection.arc69AssetUrl(tokenId, baseUrl));
         imageUrl = collection.imageUrl(tokenId, baseUrl);
       } catch (err) {
         throw new AppError(500, err.message, 'BAD_PUBLIC_URL');
@@ -266,6 +266,7 @@ export function createMinter({
           address: null,
           network: 'demo',
           metadataUrl,
+          assetUrl: metadataUrl,
           imageUrl,
           createdAt,
           status: 'pending',
@@ -283,6 +284,7 @@ export function createMinter({
           priceMicroAlgos: '0',
           requiredMicroAlgos: '0',
           metadataUrl,
+          assetUrl: metadataUrl,
           imageUrl,
           network: 'demo',
           expiresAt: createdAt + PENDING_TTL_MS,
@@ -322,6 +324,7 @@ export function createMinter({
         transferTxn: group.transferBase64,
         groupId: group.groupId,
         metadataUrl,
+        assetUrl: metadataUrl,
         imageUrl,
         createdAt,
         status: 'pending',
@@ -336,10 +339,16 @@ export function createMinter({
         assetId: String(asset.assetId),
         // The buyer signs these two: payment to the treasury and ASA opt-in.
         txns: [group.paymentBase64, group.optInBase64],
+        // Wallets such as Pera need the whole atomic group. The treasury
+        // transfer is included with an empty signers list so the wallet shows
+        // it without asking the buyer to sign it.
+        groupTxns: [group.paymentBase64, group.optInBase64, group.transferBase64],
+        signerIndexes: [0, 1],
         priceMicroAlgos: String(salePriceMicroAlgos),
         // 0.1 ALGO is locked as min balance and 0.001 ALGO is the fee.
         requiredMicroAlgos: String(salePriceMicroAlgos + 100000 + 2000),
         metadataUrl,
+        assetUrl: metadataUrl,
         imageUrl,
         network: network.key,
         expiresAt: createdAt + PENDING_TTL_MS,
@@ -380,6 +389,7 @@ export function createMinter({
           network: 'demo',
           mode: 'demo',
           metadataUrl: current.metadataUrl,
+          assetUrl: current.assetUrl || current.metadataUrl,
           imageUrl: current.imageUrl,
           mintedAt: new Date(now()).toISOString(),
         };
@@ -476,6 +486,7 @@ export function createMinter({
         network: network.key,
         mode: 'real',
         metadataUrl: current.metadataUrl,
+        assetUrl: current.assetUrl || current.metadataUrl,
         imageUrl: current.imageUrl,
         confirmedRound: result.confirmedRound,
         mintedAt: new Date(now()).toISOString(),

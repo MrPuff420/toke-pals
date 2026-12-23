@@ -2,15 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PeraWalletConnect } from '@perawallet/connect';
 import algosdk from 'algosdk';
 import StickerFlick from './StickerFlick.jsx';
+import Battle from './Battle.jsx';
 import StickerBook from './StickerBook.jsx';
 import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
 import { bonusPctForLevel, levelForXp, readMastery, writeMastery } from './mastery.js';
 import { spotlightIdForDate } from './spotlight.js';
+import { buildPeraSignRequest } from './peraSign.js';
 import './styles.css';
 
 const PAGE_SIZE = 24;
 const HUB_TABS = [
   { key: 'game', label: 'Game', hint: 'Sticker Flick · play your cards' },
+  { key: 'battle', label: 'Battle', hint: 'AI battles · win HSED' },
   { key: 'book', label: 'Book', hint: 'Sticker Book · 420 slots' },
   { key: 'paldex', label: 'Pal-dex', hint: 'Meet all 420 pals' },
   { key: 'powers', label: 'Perks', hint: 'What your NFT does' },
@@ -165,13 +168,6 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-function base64ToBytes(base64) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
 /** Pera Wallet connection and transaction-group signing. */
 function usePeraWallet(chainId) {
   const [address, setAddress] = useState(null);
@@ -243,19 +239,15 @@ function usePeraWallet(chainId) {
     }
   }, []);
 
-  const signGroup = useCallback(async (unsignedBase64List, signer, message = 'Buy a Toke Pal NFT') => {
+  const signGroup = useCallback(async (prepared, signer, message = 'Adopt a Toke Pal NFT') => {
     const pera = peraRef.current;
     if (!pera) throw new Error('Wallet is not connected.');
-    const txns = (unsignedBase64List || []).map((item) =>
-      algosdk.decodeUnsignedTransaction(base64ToBytes(item))
-    );
-    if (!txns.length) throw new Error('Nothing to sign.');
-    const signed = await pera.signTransaction(
-      [txns.map((txn) => ({ txn, signers: [signer], message }))],
-      signer
-    );
-    if (!signed?.length || signed.length !== txns.length) {
-      throw new Error('The wallet did not return all signed transactions.');
+    const { groups, expected } = buildPeraSignRequest(prepared, signer, message);
+    const signed = await pera.signTransaction(groups, signer);
+    if (!signed?.length || signed.length !== expected) {
+      throw new Error(
+        `The wallet did not return all ${expected} signed transaction${expected === 1 ? '' : 's'}.`
+      );
     }
     return signed.map((item) => bytesToBase64(item));
   }, []);
@@ -346,6 +338,7 @@ function Header({ config, mode, address, connecting, balance, seedTotal, tab, on
           <a href="#mint">Play</a>
           {[
             ['game', 'Game'],
+            ['battle', 'Battle'],
             ['book', 'Book'],
             ['paldex', 'Pal-dex'],
             ['powers', 'Perks'],
@@ -916,12 +909,17 @@ const CARD_POWERS = [
   {
     tag: '03 · Card mastery',
     title: 'Level up every single card',
-    text: 'Clear stages with a card to earn Mastery XP. Each level adds +5% score, up to Lv 5. Every card has its own track, so every card is worth playing.',
+    text: 'Clear stages with a card in Sticker Flick to earn Mastery XP and level it up. Each level adds +5% score, up to Lv 20. Every card has its own track, so every card is worth playing.',
   },
   {
     tag: '04 · Real ownership',
     title: 'Your wallet is your deck',
     text: 'Real mints are checked on chain. The game reads the Toke Pal assets in your wallet, so your cards keep working after a sale or a trade.',
+  },
+  {
+    tag: '05 · AI battles',
+    title: 'Fight for HSED',
+    text: 'Battle any leveled card you own against an AI rival. Wins earn HSED, and wins and losses go on the card record. Higher levels make cards stronger in a fight. The treasury writes the record into the NFT note.',
   },
 ];
 
@@ -932,8 +930,8 @@ function CardPowers() {
         <span className="kicker">NFT utility</span>
         <h2 id="powers-title">Your pal is a playable card.</h2>
         <p className="section-lead">
-          A Toke Pal is more than a picture. Every card you own is a player in Sticker Flick, with a
-          one-use Signature Move and a Mastery track that grows as you play.
+          A Toke Pal is more than a picture. Every card you own is a player in Sticker Flick and AI
+          battles, with a one-use Signature Move and a Mastery track that grows to Lv 20.
         </p>
       </div>
       <div className="powers-grid">
@@ -1137,6 +1135,7 @@ function PalModal({
   record,
   owned,
   mastery,
+  progress,
   state,
   config,
   mode,
@@ -1315,6 +1314,15 @@ function PalModal({
                 <span>Adopt this card, then clear stages with it to earn XP and a score bonus.</span>
               )}
             </div>
+            {progress?.[token.id] && (
+              <div className="perk-row">
+                <strong>Battle record</strong>
+                <span>
+                  {progress[token.id].wins}W · {progress[token.id].losses}L · best streak{' '}
+                  {progress[token.id].bestStreak}
+                </span>
+              </div>
+            )}
             {owned && (
               <button type="button" className="btn btn-lime btn-sm btn-block modal-play" onClick={() => onPlay(token.id)}>
                 Play this card in Sticker Flick
@@ -1429,7 +1437,7 @@ function SeedProfile({ config, address, connecting, profile, claim, pending = 0,
             <h2 id="profile-title">Your seed wallet.</h2>
           </div>
           <p className="seed-profile-rule">
-            Play Sticker Flick. Seeds from cleared stages count for your wallet. 1 seed = 1 seed token{' '}
+            Play Sticker Flick to earn seeds, and win AI battles to earn HSED. 1 seed = 1 HSED token{' '}
             (ASA #{assetId}). You can withdraw when you have {threshold} or more seeds.
           </p>
         </div>
@@ -1589,6 +1597,7 @@ export default function App() {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [balance, setBalance] = useState({ loading: false, data: null, error: null });
   const [mastery, setMastery] = useState(readMastery);
+  const [progress, setProgress] = useState({});
   const [holdings, setHoldings] = useState({ address: null, tokenIds: [], loaded: false });
   const [seedCounts, setSeedCounts] = useState(readSeedTotals);
   const [seedPending, setSeedPending] = useState(readSeedPending);
@@ -1680,13 +1689,108 @@ export default function App() {
     };
   }, [mode, address, state?.minted]);
 
-  const handleCardXp = useCallback((id, amount) => {
+  const applyProgressEntry = useCallback((id, entry) => {
+    if (!id || !entry) return;
+    setProgress((prev) => ({ ...prev, [id]: entry }));
     setMastery((prev) => {
-      const next = { ...prev, [id]: (prev[id] || 0) + amount };
+      const current = Math.max(0, Math.floor(Number(prev[id]) || 0));
+      const nextXp = Math.max(current, Math.floor(Number(entry.xp) || 0));
+      if (nextXp === current) return prev;
+      const next = { ...prev, [id]: nextXp };
       writeMastery(next);
       return next;
     });
   }, []);
+
+  const loadProgress = useCallback(async (targetMode) => {
+    try {
+      const data = await api(`/api/progress?mode=${targetMode}`);
+      const map = data?.progress && typeof data.progress === 'object' ? data.progress : {};
+      setProgress(map);
+      setMastery((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, entry] of Object.entries(map)) {
+          const key = Number(id);
+          const xp = Math.max(0, Math.floor(Number(entry?.xp) || 0));
+          if (key > 0 && xp > (Number(prev[key]) || 0)) {
+            next[key] = xp;
+            changed = true;
+          }
+        }
+        if (changed) writeMastery(next);
+        return changed ? next : prev;
+      });
+    } catch {
+      /* Server progress is optional; local mastery still works. */
+    }
+  }, []);
+
+  const adjustMastery = useCallback((id, delta) => {
+    if (!id || !delta) return;
+    setMastery((prev) => {
+      const current = Math.max(0, Math.floor(Number(prev[id]) || 0));
+      const nextXp = Math.max(0, current + delta);
+      if (nextXp === current) return prev;
+      const next = { ...prev, [id]: nextXp };
+      writeMastery(next);
+      return next;
+    });
+  }, []);
+
+  const handleCardXp = useCallback(
+    (id, amount) => {
+      const gained = Math.max(0, Math.floor(Number(amount) || 0));
+      if (!id || !gained) return;
+      adjustMastery(id, gained);
+      if (mode === 'real' && !address) return;
+      const payload = { mode, tokenId: id, amount: gained, baseUrl: window.location.origin };
+      if (mode === 'real') payload.address = address;
+      api('/api/progress/xp', { method: 'POST', body: JSON.stringify(payload) })
+        .then((result) => {
+          if (result?.progress) {
+            applyProgressEntry(id, result.progress);
+            const accepted = Math.max(0, Math.floor(Number(result.gained)));
+            if (Number.isFinite(accepted) && accepted < gained) adjustMastery(id, accepted - gained);
+          }
+        })
+        .catch((err) => {
+          if (err?.code === 'CARD_COOLDOWN' || err?.code === 'RUN_COOLDOWN') {
+            adjustMastery(id, -gained);
+            loadProgress(mode);
+            showToast('error', err.message || 'This card is resting.');
+          }
+          /* Keep local progress if the server is unavailable. */
+        });
+    },
+    [mode, address, adjustMastery, applyProgressEntry, loadProgress, showToast]
+  );
+
+  const handleRunLost = useCallback(
+    (id) => {
+      if (!id) return;
+      if (mode === 'real' && !address) return;
+      const payload = { mode, tokenId: id, baseUrl: window.location.origin };
+      if (mode === 'real') payload.address = address;
+      api('/api/progress/run-lost', { method: 'POST', body: JSON.stringify(payload) })
+        .then((result) => {
+          if (result?.progress) applyProgressEntry(id, result.progress);
+        })
+        .catch((err) => {
+          if (err?.code === 'RUN_COOLDOWN') {
+            loadProgress(mode);
+            showToast('error', err.message || 'This card is resting.');
+          }
+        });
+    },
+    [mode, address, applyProgressEntry, loadProgress, showToast]
+  );
+
+  useEffect(() => {
+    if (booting) return undefined;
+    loadProgress(mode);
+    return undefined;
+  }, [booting, mode, loadProgress]);
 
   const rememberSeeds = useCallback((targetAddress, seeds) => {
     const value = Math.max(0, Math.floor(Number(seeds) || 0));
@@ -1834,6 +1938,42 @@ export default function App() {
     [address, flushPendingSeeds]
   );
 
+  // HSED won in AI battles is saved on the server immediately; refresh the
+  // wallet profile so the seed panel shows the new balance right away.
+  const handleBattleSeeds = useCallback(
+    (reward) => {
+      const amount = Math.max(0, Math.floor(Number(reward?.amount) || 0));
+      if (!amount || !address) return;
+      const balance = Number(reward?.balance);
+      if (Number.isFinite(balance) && balance >= 0) {
+        const total = Math.max(0, Math.floor(balance));
+        rememberSeeds(address, total);
+        setSeedProfile((prev) => {
+          if (prev.address !== address) return prev;
+          const base = prev.data || {
+            address,
+            threshold: config?.seeds?.threshold || 100,
+            claimed: 0,
+            seed: null,
+          };
+          return { ...prev, error: null, data: applySeedTotal({ ...base, seeds: total }, total) };
+        });
+      }
+      api(`/api/profile/${address}`)
+        .then((data) => {
+          const seeds = Math.max(0, Math.floor(Number(data.seeds) || 0));
+          rememberSeeds(address, seeds);
+          setSeedProfile((prev) =>
+            prev.address === address
+              ? { ...prev, loading: false, error: null, data: applySeedTotal(data, seeds) }
+              : prev
+          );
+        })
+        .catch(() => {});
+    },
+    [address, config, rememberSeeds]
+  );
+
   const handleClaimSeeds = useCallback(async () => {
     if (!address || claim.step !== 'idle') return;
     setClaim({ step: 'preparing', error: null });
@@ -1848,7 +1988,7 @@ export default function App() {
       if (prepared.txns?.length) {
         setClaim({ step: 'signing', error: null });
         try {
-          signedTxns = await signGroup(prepared.txns, address, 'Collect seed tokens');
+          signedTxns = await signGroup(prepared, address, 'Collect seed tokens');
         } catch (signErr) {
           await api('/api/seeds/claim/cancel', {
             method: 'POST',
@@ -1963,7 +2103,7 @@ export default function App() {
 
     if (mode === 'real') {
       const bytes = new TextEncoder().encode(
-        new URL('/m/420.json#arc3', config.metadataBase || window.location.origin).href
+        new URL('/a/420.png#i', config.metadataBase || window.location.origin).href
       ).length;
       if (bytes > (config.assetUrlMaxBytes || 96)) {
         showToast('error', 'Real minting needs a shorter public URL. Set PUBLIC_BASE_URL or use demo mode.');
@@ -1992,7 +2132,7 @@ export default function App() {
       if (mode === 'real') {
         let signedTxns;
         try {
-          signedTxns = await signGroup(prepared.txns, address);
+          signedTxns = await signGroup(prepared, address);
         } catch (signErr) {
           await api('/api/mint/cancel', {
             method: 'POST',
@@ -2160,7 +2300,7 @@ export default function App() {
 
   const assetUrlBytes = config
     ? new TextEncoder().encode(
-        new URL('/m/420.json#arc3', config.metadataBase || window.location.origin).href
+        new URL('/a/420.png#i', config.metadataBase || window.location.origin).href
       ).length
     : 0;
   const maxUrlBytes = config?.assetUrlMaxBytes || 96;
@@ -2200,6 +2340,7 @@ export default function App() {
 
   const tabBadge = (key) => {
     if (key === 'game') return HOLES.length;
+    if (key === 'battle') return 'AI';
     if (key === 'book') return ownedIds.length;
     if (key === 'paldex') return tokens.length || 420;
     return CARD_POWERS.length;
@@ -2364,9 +2505,33 @@ export default function App() {
               ownedIds={ownedIds}
               spotlightId={spotlightId}
               mastery={mastery}
+              progress={progress}
               onCardXp={handleCardXp}
+              onRunLost={handleRunLost}
               onSeedsEarned={handleSeedsEarned}
               playRequest={playRequest}
+            />
+          </div>
+          <div
+            id="panel-battle"
+            className="hub-panel"
+            role="tabpanel"
+            aria-labelledby="tab-battle"
+            hidden={tab !== 'battle'}
+          >
+            <Battle
+              tokens={tokens}
+              ownedIds={ownedIds}
+              progress={progress}
+              mastery={mastery}
+              mode={mode}
+              address={address}
+              connecting={connecting}
+              config={config}
+              onConnect={handleConnect}
+              onProgress={applyProgressEntry}
+              onSeedsReward={handleBattleSeeds}
+              onReloadProgress={loadProgress}
             />
           </div>
           <div
@@ -2422,6 +2587,7 @@ export default function App() {
           record={selectedRecord}
           owned={ownedSet.has(selectedToken.id)}
           mastery={mastery}
+          progress={progress}
           state={state}
           config={config}
           mode={mode}

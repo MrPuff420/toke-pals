@@ -49,14 +49,14 @@ export async function mintCollection({
     const items = [];
     for (const id of batch) {
       const token = collection.getToken(id);
-      const metadata = collection.metadataForMint(id, baseUrl);
+      const arc69 = collection.arc69ForMint(id, baseUrl);
       const built = await buildAssetCreateTxn(algod, {
         address: treasury.address,
         token,
-        metadata,
+        arc69,
         suggestedParams: params,
       });
-      items.push({ id, token, metadata, txn: built.txn, txnId: built.txnId });
+      items.push({ id, token, arc69, txn: built.txn, txnId: built.txnId });
     }
 
     algosdk.assignGroupID(items.map((item) => item.txn));
@@ -88,6 +88,8 @@ export async function mintCollection({
         assetId: String(pending.assetIndex),
         txId: item.txnId,
         confirmedRound: pending.confirmedRound === undefined ? null : pending.confirmedRound.toString(),
+        metadataStandard: 'arc69',
+        assetUrl: item.arc69.url,
         metadataBase: baseUrl,
         mintedAt: new Date().toISOString(),
       };

@@ -1,0 +1,367 @@
+import { useEffect, useMemo, useState } from 'react';
+import { BATTLE_COOLDOWN_MINUTES, MASTERY_MAX, levelForXp, restLabel } from './mastery.js';
+
+const pad = (n) => String(n).padStart(3, '0');
+
+async function postJson(path, body) {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    const error = new Error(payload?.error?.message || `Request failed (${response.status}).`);
+    error.code = payload?.error?.code || 'REQUEST_FAILED';
+    throw error;
+  }
+  return payload;
+}
+
+function FighterCard({ fighter, hp, art }) {
+  const pct = fighter?.maxHp ? Math.max(0, Math.min(100, (Number(hp) / fighter.maxHp) * 100)) : 0;
+  return (
+    <div className="battle-fighter">
+      {art && <img src={art} alt="" width="160" height="160" />}
+      <strong>{fighter?.pal || 'Pal'}</strong>
+      <span>Lv {fighter?.level ?? 1} · {fighter?.strain || 'Unknown strain'}</span>
+      <div className="battle-hp" aria-hidden="true">
+        <div style={{ width: `${pct}%` }} />
+      </div>
+      <span className="battle-hp-label">{Math.max(0, Number(hp) || 0)} / {fighter?.maxHp ?? 0} HP</span>
+      <span className="battle-move">
+        {fighter?.move}{fighter?.effect ? ` · ${fighter.effect}` : ''}
+      </span>
+    </div>
+  );
+}
+
+function ChainStatus({ chain, config }) {
+  if (!chain) return null;
+  const explorer = config?.network?.explorerBase;
+  if (chain.status === 'confirmed') {
+    return (
+      <div className="battle-chain is-confirmed">
+        <span>NFT metadata updated on chain.</span>
+        {chain.txId && explorer && (
+          <a href={`${explorer}/transaction/${chain.txId}`} target="_blank" rel="noreferrer">
+            View transaction →
+          </a>
+        )}
+      </div>
+    );
+  }
+  if (chain.status === 'failed') {
+    return (
+      <div className="battle-chain is-failed">
+        <span>Battle saved on the server. On-chain update failed: {chain.error || 'try again later.'}</span>
+      </div>
+    );
+  }
+  if (chain.status === 'queued' || chain.status === 'pending') {
+    return (
+      <div className="battle-chain is-pending">
+        <span>Battle saved. The on-chain update is pending.</span>
+      </div>
+    );
+  }
+  return (
+    <div className="battle-chain">
+      <span>Demo battle: progress is saved on this server only. No chain update.</span>
+    </div>
+  );
+}
+
+export default function Battle({
+  tokens = [],
+  ownedIds = [],
+  progress = {},
+  mastery = {},
+  mode = 'real',
+  address = null,
+  connecting = false,
+  config = null,
+  onConnect = null,
+  onProgress = null,
+  onSeedsReward = null,
+  onReloadProgress = null,
+}) {
+  const owned = useMemo(() => {
+    const wanted = new Set(ownedIds || []);
+    return tokens.filter((token) => wanted.has(token.id));
+  }, [tokens, ownedIds]);
+
+  const [selectedId, setSelectedId] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [result, setResult] = useState(null);
+  const [clock, setClock] = useState(() => Date.now());
+
+  useEffect(() => {
+    const isCooling = (at) => owned.some((token) => {
+      const cardEntry = progress?.[token.id];
+      const until = cardEntry?.battleCooldownUntil ? Date.parse(cardEntry.battleCooldownUntil) : NaN;
+      return Number.isFinite(until) && until > at;
+    });
+    if (!isCooling(Date.now())) return undefined;
+    setClock(Date.now());
+    const timer = setInterval(() => {
+      const at = Date.now();
+      setClock(at);
+      if (!isCooling(at)) clearInterval(timer);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [owned, progress]);
+
+  useEffect(() => {
+    if (selectedId !== null && owned.some((token) => token.id === selectedId)) return;
+    setSelectedId(owned[0]?.id ?? null);
+    setResult(null);
+    setError(null);
+  }, [owned, selectedId]);
+
+  const selected = owned.find((token) => token.id === selectedId) || null;
+  const entry = selected ? progress?.[selected.id] : null;
+  const xp = Math.max(
+    Number(entry?.xp) || 0,
+    Number(mastery?.[selected?.id]) || 0
+  );
+  const info = levelForXp(xp);
+  const wins = Number(entry?.wins) || 0;
+  const losses = Number(entry?.losses) || 0;
+  const streak = Number(entry?.streak) || 0;
+  const bestStreak = Number(entry?.bestStreak) || 0;
+  const winReward = Math.max(1, Math.floor(Number(config?.battle?.winSeeds) || 10));
+  const battleUntil = entry?.battleCooldownUntil ? Date.parse(entry.battleCooldownUntil) : NaN;
+  const battleCooldownMs = Number.isFinite(battleUntil) && battleUntil > clock ? battleUntil - clock : 0;
+  const onCooldown = battleCooldownMs > 0;
+
+  const fight = async () => {
+    if (!selected || busy || onCooldown) return;
+    if (mode === 'real' && !address) {
+      onConnect?.();
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const payload = {
+        mode,
+        tokenId: selected.id,
+        baseUrl: window.location.origin,
+      };
+      if (mode === 'real') payload.address = address;
+      const data = await postJson('/api/battle/fight', payload);
+      setResult(data);
+      if (data?.progress) onProgress?.(selected.id, data.progress);
+      if (data?.seedReward?.amount > 0) onSeedsReward?.(data.seedReward);
+    } catch (err) {
+      setError(err.message || 'The battle could not finish. Please try again.');
+      if (err.code === 'BATTLE_COOLDOWN') onReloadProgress?.(mode);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="battle" aria-labelledby="battle-title">
+      <div className="battle-head">
+        <span className="kicker">AI battles</span>
+        <h2 id="battle-title">Battle your leveled pals. Win HSED.</h2>
+        <p className="section-lead">
+          Sticker Fling levels your cards. Pick a leveled card you own, fight an AI rival, and win
+          HSED. Wins and losses go on the card&apos;s record. Each card rests {BATTLE_COOLDOWN_MINUTES}{' '}
+          minutes between fights. Hologram cards rest half as long. The level cap is {MASTERY_MAX}.
+        </p>
+      </div>
+
+      {owned.length === 0 ? (
+        <div className="empty-state battle-empty">
+          <h3>No battle cards yet.</h3>
+          <p>
+            {mode === 'demo'
+              ? 'Adopt a demo pal first, then come back to battle.'
+              : address
+                ? 'Adopt a Toke Pal first, then come back to battle with it.'
+                : 'Connect your wallet and adopt a Toke Pal to start battling.'}
+          </p>
+          {mode === 'real' && !address && (
+            <button type="button" className="btn btn-lime btn-sm" onClick={() => onConnect?.()} disabled={connecting}>
+              {connecting ? 'Connecting…' : 'Connect wallet'}
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="battle-picker" role="listbox" aria-label="Choose a card for battle">
+            {owned.map((token) => {
+              const cardEntry = progress?.[token.id];
+              const cardXp = Math.max(Number(cardEntry?.xp) || 0, Number(mastery?.[token.id]) || 0);
+              const cardInfo = levelForXp(cardXp);
+              const cardUntil = cardEntry?.battleCooldownUntil ? Date.parse(cardEntry.battleCooldownUntil) : NaN;
+              const cardCooling = Number.isFinite(cardUntil) && cardUntil > clock;
+              const active = token.id === selectedId;
+              return (
+                <button
+                  key={token.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={`battle-card ${active ? 'is-active' : ''} ${cardCooling ? 'is-cooling' : ''}`}
+                  onClick={() => {
+                    setSelectedId(token.id);
+                    setResult(null);
+                    setError(null);
+                  }}
+                >
+                  <img src={token.thumb || token.image} alt="" width="64" height="64" loading="lazy" />
+                  {token.holo && <span className="battle-card-holo">★ HOLO</span>}
+                  <strong>{token.pal}</strong>
+                  <span>
+                    #{pad(token.id)} · Lv {cardInfo.level}
+                    {cardCooling ? ` · Resting ${restLabel(cardUntil - clock)}` : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {selected && (
+            <div className="battle-panel">
+              <div className="battle-selected">
+                <div className="battle-selected-art">
+                  <img
+                    src={selected.image}
+                    alt={`${selected.name}: ${selected.pal}, ${selected.strain} strain`}
+                    width="120"
+                    height="120"
+                  />
+                </div>
+                <div>
+                  <span className="label">Your fighter · #{pad(selected.id)}</span>
+                  <h3>{selected.pal}</h3>
+                  <p>{selected.strain} · {selected.hangout} · {selected.finish}</p>
+                  <div className="battle-stats">
+                    <span>Level {info.level} · {info.title}</span>
+                    <span>XP {info.xp}{info.maxed ? ' (max)' : ` / ${info.need + info.into}`}</span>
+                    <span>Chill {selected.stats?.chill ?? 0}</span>
+                    <span>Munchies {selected.stats?.munchies ?? 0}</span>
+                    <span>Giggles {selected.stats?.giggles ?? 0}</span>
+                    <span>Zoomies {selected.stats?.zoomies ?? 0}</span>
+                  </div>
+                  <div className="mastery-track" aria-hidden="true">
+                    <div className="mastery-fill" style={{ width: `${info.pct}%` }} />
+                  </div>
+                  <div className="battle-record">
+                    <span>{wins}W · {losses}L</span>
+                    <span>Streak {streak}</span>
+                    <span>Best streak {bestStreak}</span>
+                    <span>Lv {info.level}/{MASTERY_MAX}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="battle-start">
+                <p>
+                  Your pal&apos;s stats, strain, Signature Move and level set its battle power. Level
+                  this card in Sticker Fling first, then bring it here.
+                </p>
+                <p>
+                  {mode === 'demo'
+                    ? 'Demo battle: the server keeps the record, with no HSED reward, no wallet and no chain update.'
+                    : `Win: +${winReward} HSED added to your wallet seed balance. Loss: no HSED. The server checks your wallet holds this card, and the treasury writes the new record into the NFT.`}
+                </p>
+                <p>Each card needs {BATTLE_COOLDOWN_MINUTES} minutes between fights. Hologram cards need half that time.</p>
+                {onCooldown && (
+                  <p className="battle-cooldown" aria-live="polite">
+                    This card rests for {restLabel(battleCooldownMs)} before its next battle.
+                  </p>
+                )}
+                {mode === 'real' && !address ? (
+                  <button type="button" className="btn btn-pink" onClick={() => onConnect?.()} disabled={connecting}>
+                    {connecting ? 'Connecting…' : 'Connect wallet to battle'}
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-pink" onClick={fight} disabled={busy || onCooldown}>
+                    {onCooldown ? `Resting ${restLabel(battleCooldownMs)}` : busy ? 'Fighting…' : 'Fight an AI pal'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {error && <div className="notice notice-error battle-notice" role="alert">{error}</div>}
+
+          {result && (
+            <div className={`battle-result ${result.won ? 'is-win' : 'is-loss'}`} role="status">
+              <div className="battle-result-head">
+                <div>
+                  <span className="label">Battle result</span>
+                  <h3>{result.won ? 'You win!' : 'You lost.'}</h3>
+                </div>
+                <div className="battle-gain">
+                  <strong>
+                    {result.seedReward?.amount > 0 ? `+${result.seedReward.amount} HSED` : 'No HSED'}
+                  </strong>
+                  <span>
+                    Lv {result.progress.level} · {result.progress.title}
+                    {result.seedReward?.balance !== null && result.seedReward?.balance !== undefined
+                      ? ` · Seed balance ${result.seedReward.balance}`
+                      : ''}
+                  </span>
+                </div>
+              </div>
+
+              <div className="battle-versus">
+                <FighterCard
+                  fighter={result.player}
+                  hp={result.finalHp?.player}
+                  art={tokens[result.player.tokenId - 1]?.image}
+                />
+                <span className="battle-vs">VS</span>
+                <FighterCard
+                  fighter={result.enemy}
+                  hp={result.finalHp?.enemy}
+                  art={tokens[result.enemy.tokenId - 1]?.image}
+                />
+              </div>
+
+              <div className="battle-roster">
+                <span>{result.progress.wins}W · {result.progress.losses}L</span>
+                <span>Streak {result.progress.streak}</span>
+                <span>Best streak {result.progress.bestStreak}</span>
+                <span>Total XP {result.progress.xp}</span>
+              </div>
+
+              <ChainStatus chain={result.chain} config={config} />
+              {result.seedReward?.error && (
+                <div className="battle-chain is-failed">
+                  <span>HSED reward failed: {result.seedReward.error}</span>
+                </div>
+              )}
+
+              <ol className="battle-log" aria-label="Battle log">
+                {result.log.map((line, index) => (
+                  <li key={`${line.round}-${index}`} className={`side-${line.side}`}>
+                    <b>R{line.round}</b> {line.text}
+                  </li>
+                ))}
+              </ol>
+
+              <div className="battle-result-actions">
+                <button type="button" className="btn btn-lime" onClick={fight} disabled={busy || onCooldown}>
+                  {onCooldown ? `Resting ${restLabel(battleCooldownMs)}` : busy ? 'Fighting…' : 'Fight again'}
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

@@ -2,8 +2,8 @@
 /**
  * End-to-end checks that do not need a funded wallet:
  *  - 420 unique 1024x1024 pal portrait art files and traits
- *  - ARC-3 metadata + image integrity hash + 32-byte metadata hash
- *  - mint-all: every token minted to the treasury in groups of 16 or fewer, resumable
+ *  - ARC-69 metadata notes <= 1,024 bytes + image integrity hash + image SHA-256
+ *  - mint-all: every ARC-69 token minted to the treasury in groups of 16 or fewer, resumable
  *  - sale flow: atomic 3-txn group (pay, opt-in, transfer), signatures, random draw, 420 cap
  *  - one-at-a-time lock, cancel, wrong signer, tampered payment, missing treasury
  *  - live TestNet rejection releases the slot
@@ -17,12 +17,15 @@ import os from 'node:os';
 import path from 'node:path';
 import algosdk from 'algosdk';
 import { buildRuntime } from '../server/index.js';
-import { verifySignedTxn } from '../server/algorand.js';
+import { buildArc69UpdateTxn, verifySignedTxn } from '../server/algorand.js';
 import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
+import { createBattleManager, buildBattleFighter, simulateBattle } from '../server/battles.js';
 import { createStore, createUpstashRemote } from '../server/store.js';
 import { PAL_SLUGS, SIGNATURE_MOVES, signatureMoveFor, stepPal } from '../src/flickPhysics.js';
+import { buildPeraSignRequest } from '../src/peraSign.js';
+import { BATTLE_COOLDOWN_MINUTES, BATTLE_COOLDOWN_MS, COOLDOWN_HOURS, HOLO_COOLDOWN_FACTOR, LEVELS_PER_COOLDOWN, LEVEL_COOLDOWN_MS, MASTERY_MAX, MASTERY_XP, STICKER_FLING_LIVES, holoCooldownMs, levelForXp } from '../shared/mastery.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nugz-check-'));
 const stateFile = path.join(tempDir, 'mints.json');
@@ -119,7 +122,19 @@ try {
   assert.equal(triples.size, 420, '420 unique pal/strain/hangout triples');
   assert.equal(digests.size, 420, '420 unique images');
   assert.equal(collectionData.tokens.filter((token) => token.holo).length, 84, '84 holo pieces');
-  pass('420 unique 1024x1024 pal portraits with 420 pal/strain/hangout combinations');
+  for (let id = 1; id <= 420; id += 1) {
+    const mintData = collection.arc69ForMint(id, PUBLIC);
+    assert.ok(mintData.bytes.length <= 1024, `ARC-69 note for #${id} fits in 1,024 bytes`);
+    assert.ok(Buffer.byteLength(mintData.url) <= 96, `ARC-69 asset URL for #${id} fits in 96 bytes`);
+    const parsed = JSON.parse(mintData.bytes.toString('utf8'));
+    assert.equal(parsed.standard, 'arc69');
+    assert.equal(parsed.properties.edition, id);
+    assert.equal(parsed.properties.level, 1);
+    assert.equal(parsed.properties.xp, 0);
+    assert.equal(parsed.properties.streak, 0);
+    assert.equal(parsed.properties.bestStreak, 0);
+  }
+  pass('420 unique 1024x1024 pal portraits with 420 pal/strain/hangout combinations and compact ARC-69 metadata');
 
   // 2. API config / collection / art / metadata, plus closed sales before minting
   const configRes = await call('GET', '/api/config');
@@ -279,10 +294,11 @@ try {
     }),
   };
 
-  // 3. mint all 420 pals to the treasury (stub node): groups, fields, resume, registry
+  // 3. mint all 420 pals as ARC-69 to the treasury (stub node): groups, fields, resume, registry
   const mintStore = await createStore(path.join(tempDir, 'mintall.json'));
   assert.equal(missingTokens(mintStore, 420).length, 420);
-  const meta1Hash = crypto.createHash('sha256').update(metaBytes).digest('hex');
+  const art1Bytes = fs.readFileSync(path.join(collection.artDir, '1.png'));
+  const art1Hash = crypto.createHash('sha256').update(art1Bytes).digest('hex');
 
   const firstBatch = await mintCollection({
     store: mintStore,
@@ -304,13 +320,56 @@ try {
   assert.equal(firstTxn.assetConfig.defaultFrozen, false);
   assert.equal(firstTxn.assetConfig.assetName, collection.getToken(1).name);
   assert.equal(firstTxn.assetConfig.unitName, 'TOKE');
-  assert.equal(firstTxn.assetConfig.assetURL, `${PUBLIC}/m/1.json#arc3`);
+  assert.equal(firstTxn.assetConfig.assetURL, `${PUBLIC}/a/1.png#i`);
   assert.ok(Buffer.byteLength(firstTxn.assetConfig.assetURL) <= 96);
-  assert.equal(firstTxn.assetConfig.manager, undefined);
+  assert.equal(firstTxn.assetConfig.manager.toString(), treasury.address, 'treasury can update metadata');
   assert.equal(firstTxn.assetConfig.reserve, undefined);
   assert.equal(firstTxn.assetConfig.freeze, undefined);
   assert.equal(firstTxn.assetConfig.clawback, undefined);
-  assert.equal(Buffer.from(firstTxn.assetConfig.assetMetadataHash).toString('hex'), meta1Hash);
+  assert.equal(Buffer.from(firstTxn.assetConfig.assetMetadataHash).toString('hex'), art1Hash, 'image SHA-256');
+  const noteBytes = Buffer.from(firstTxn.note);
+  assert.ok(noteBytes.length <= 1024, 'ARC-69 note fits the 1,024 byte limit');
+  const noteJson = JSON.parse(noteBytes.toString('utf8'));
+  assert.equal(noteJson.standard, 'arc69');
+  assert.equal(noteJson.mime_type, 'image/png');
+  assert.equal(noteJson.external_url, `${PUBLIC}/?nug=1#nug-1`);
+  assert.equal(noteJson.properties.collection, 'Toke Pals');
+  assert.equal(noteJson.properties.edition, 1);
+  assert.equal(noteJson.properties.pal, collection.getToken(1).pal);
+  assert.equal(noteJson.properties.chill, collection.getToken(1).stats.chill);
+  assert.equal(noteJson.properties.level, 1);
+  assert.equal(noteJson.properties.xp, 0);
+  assert.equal(noteJson.properties.wins, 0);
+  assert.equal(noteJson.properties.losses, 0);
+  assert.equal(noteJson.properties.streak, 0);
+  assert.equal(noteJson.properties.bestStreak, 0);
+  const updatedNote = collection.arc69ForMint(1, PUBLIC, {
+    xp: 640,
+    level: 4,
+    wins: 3,
+    losses: 1,
+    streak: 2,
+    bestStreak: 3,
+  });
+  assert.ok(updatedNote.bytes.length <= 1024, 'progress note fits the 1,024 byte limit');
+  const updatedJson = JSON.parse(updatedNote.bytes.toString('utf8'));
+  assert.equal(updatedJson.properties.level, 4);
+  assert.equal(updatedJson.properties.xp, 640);
+  assert.equal(updatedJson.properties.wins, 3);
+  assert.equal(updatedJson.properties.losses, 1);
+  assert.equal(updatedJson.properties.streak, 2);
+  assert.equal(updatedJson.properties.bestStreak, 3);
+  const updateTxn = await buildArc69UpdateTxn(stubAlgod, {
+    address: treasury.address,
+    assetId: 800001,
+    note: updatedNote.bytes,
+    suggestedParams: suggested,
+  });
+  const decodedUpdate = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(updateTxn.unsignedBase64, 'base64')));
+  assert.equal(decodedUpdate.type, 'acfg');
+  assert.equal(decodedUpdate.assetConfig.assetIndex, 800001n);
+  assert.equal(decodedUpdate.assetConfig.manager.toString(), treasury.address);
+  assert.deepEqual(Buffer.from(decodedUpdate.note), updatedNote.bytes);
   const mintGroupId = Buffer.from(firstTxn.group).toString('base64');
   assert.equal(firstTxn.group.length, 32);
   for (const blob of sent[0].blobs) {
@@ -324,6 +383,8 @@ try {
   for (let id = 1; id <= 5; id += 1) {
     const entry = mintStore.state.assets[String(id)];
     assert.ok(entry && entry.assetId, `registry has token ${id}`);
+    assert.equal(entry.metadataStandard, 'arc69');
+    assert.equal(entry.assetUrl, `${PUBLIC}/a/${id}.png#i`);
     assert.equal(entry.metadataBase, PUBLIC);
     assert.equal(entry.txId, sent[0].ids[id - 1]);
     assert.ok(entry.confirmedRound);
@@ -355,7 +416,7 @@ try {
   assert.equal(resumed.mintedCount, 420);
   assert.equal(sent.length, sentBeforeResume, 'a finished collection sends nothing');
   assert.equal(missingTokens(mintStore, 420).length, 0);
-  pass('mint-all: 420 ASAs to the treasury in groups of 16 or fewer, registry saved, resume is a no-op');
+  pass('mint-all: 420 ARC-69 ASAs to the treasury (manager kept) in groups of 16 or fewer, registry saved, resume is a no-op');
 
   // 3b. seed profile and seed token collection (stub node)
   const sentBeforeSeedTests = sent.length;
@@ -410,6 +471,15 @@ try {
   assert.equal(claimPrep.amount, 12, 'withdraws every unclaimed seed, 1 for 1');
   assert.equal(claimPrep.amountBase, '1200', '12 tokens with 2 decimals is 1200 base units');
   assert.equal(claimPrep.txns.length, 1, 'holder signs the opt-in only');
+  assert.equal(claimPrep.groupTxns.length, 2, 'wallet gets the full opt-in + seed transfer group');
+  assert.deepEqual(claimPrep.signerIndexes, [0], 'wallet skips the treasury transfer slot');
+  const claimPera = buildPeraSignRequest(claimPrep, holder, 'Collect seed tokens');
+  assert.deepEqual(
+    claimPera.groups[0].map((item) => item.signers.length),
+    [1, 0],
+    'seed claim wallet prompt marks the treasury slot as external'
+  );
+  assert.equal(claimPera.expected, 1, 'holder signs one slot');
   const claimOptIn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(claimPrep.txns[0], 'base64')));
   assert.equal(claimOptIn.type, 'axfer');
   assert.equal(claimOptIn.sender.toString(), holder);
@@ -603,7 +673,8 @@ try {
   assert.equal(salePrep.assetId, drawnAsset.assetId);
   assert.equal(salePrep.priceMicroAlgos, String(PRICE));
   assert.equal(salePrep.requiredMicroAlgos, String(PRICE + 100000 + 2000));
-  assert.equal(salePrep.metadataUrl, `${PUBLIC}/m/${salePrep.token}.json#arc3`);
+  assert.equal(salePrep.metadataUrl, `${PUBLIC}/a/${salePrep.token}.png#i`);
+  assert.equal(salePrep.assetUrl, `${PUBLIC}/a/${salePrep.token}.png#i`);
   assert.equal(salePrep.txn, undefined, 'old single-txn field is gone');
   assert.equal(salePrep.txns.length, 2, 'buyer signs two transactions');
   const payTxn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(salePrep.txns[0], 'base64')));
@@ -632,6 +703,21 @@ try {
   assert.equal(firstAttempt.paymentTxnId, payTxn.txID());
   assert.equal(firstAttempt.optinTxnId, optInTxn.txID());
   assert.equal(firstAttempt.transferTxnId, transferTxn.txID());
+
+  // Pera Wallet expects the whole group in one prompt. The buyer signs slots
+  // 0 and 1; the treasury transfer slot is shown but marked with no signers.
+  assert.equal(salePrep.groupTxns.length, 3, 'wallet gets the full 3-txn atomic group');
+  assert.deepEqual(salePrep.signerIndexes, [0, 1], 'buyer signs payment and opt-in only');
+  const salePera = buildPeraSignRequest(salePrep, buyer);
+  assert.equal(salePera.groups.length, 1);
+  assert.equal(salePera.groups[0].length, 3, 'one Pera prompt contains all three transactions');
+  assert.deepEqual(
+    salePera.groups[0].map((item) => item.signers.length),
+    [1, 1, 0],
+    'treasury transfer slot has an empty signers list'
+  );
+  assert.equal(salePera.groups[0][2].txn.txID(), firstAttempt.transferTxnId);
+  assert.equal(salePera.expected, 2, 'buyer signs two slots');
 
   await assert.rejects(
     () => saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC }),
@@ -818,7 +904,8 @@ try {
   const httpPrep = await call('POST', '/api/mint/prepare', { mode: 'real', address: buyer });
   assert.equal(httpPrep.status, 200, JSON.stringify(httpPrep.json));
   assert.equal(httpPrep.json.txns.length, 2);
-  assert.equal(httpPrep.json.metadataUrl, `${PUBLIC}/m/${httpPrep.json.token}.json#arc3`);
+  assert.equal(httpPrep.json.metadataUrl, `${PUBLIC}/a/${httpPrep.json.token}.png#i`);
+  assert.equal(httpPrep.json.assetUrl, `${PUBLIC}/a/${httpPrep.json.token}.png#i`);
   assert.equal(httpPrep.json.assetId, store.state.assets[String(httpPrep.json.token)].assetId);
   const httpPay = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(httpPrep.json.txns[0], 'base64')));
   const httpOptIn = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(httpPrep.json.txns[1], 'base64')));
@@ -887,7 +974,7 @@ try {
   assert.ok(Number.isInteger(firstDrawn) && firstDrawn >= 1 && firstDrawn <= 420, 'random token id in range');
   assert.equal(demoPrep.json.txn, null);
   assert.equal(demoPrep.json.txns, null);
-  assert.equal(demoPrep.json.metadataUrl, `${PUBLIC}/m/${firstDrawn}.json#arc3`);
+  assert.equal(demoPrep.json.metadataUrl, `${PUBLIC}/a/${firstDrawn}.png#i`);
   const demoBlocked = await call('POST', '/api/mint/prepare', { mode: 'demo' });
   assert.equal(demoBlocked.status, 409);
   assert.equal(demoBlocked.json.error.code, 'MINT_IN_PROGRESS');
@@ -955,16 +1042,20 @@ try {
     assert.equal(sent.length, proxySentBefore + 1);
     const proxyGroup = sent[sent.length - 1];
     const proxyCreate = algosdk.decodeSignedTransaction(new Uint8Array(proxyGroup.blobs[0])).txn;
-    assert.equal(proxyCreate.assetConfig.assetURL, `${publicOrigin}/m/1.json#arc3`);
+    assert.equal(proxyCreate.assetConfig.assetURL, `${publicOrigin}/a/1.png#i`);
+    assert.equal(proxyCreate.assetConfig.manager.toString(), treasury.address);
     assert.equal(proxyRuntime.store.state.assets['1'].metadataBase, publicOrigin);
     const proxiedMetaBytes = Buffer.from(await (await fetch(`${proxyBase}/m/1.json`)).arrayBuffer());
     const proxiedMeta = JSON.parse(proxiedMetaBytes.toString('utf8'));
     assert.equal(proxiedMeta.image, `${publicOrigin}/a/1.png`);
     assert.equal(proxiedMeta.external_url, `${publicOrigin}/?nug=1#nug-1`);
+    const proxyNote = JSON.parse(Buffer.from(proxyCreate.note).toString('utf8'));
+    assert.equal(proxyNote.standard, 'arc69');
+    assert.equal(proxyNote.external_url, `${publicOrigin}/?nug=1#nug-1`);
     assert.equal(
       Buffer.from(proxyCreate.assetConfig.assetMetadataHash).toString('hex'),
-      crypto.createHash('sha256').update(proxiedMetaBytes).digest('hex'),
-      'metadata hash matches the JSON served for the minted origin'
+      art1Hash,
+      'asset metadata hash matches the image for the minted origin'
     );
     const proxyAccount = algosdk.generateAccount();
     const preparedRes = await fetch(`${proxyBase}/api/mint/prepare`, {
@@ -977,7 +1068,8 @@ try {
     const proxyToken = preparedJson.token;
     assert.ok([1, 2, 3].includes(proxyToken), 'draws only from minted registry');
     assert.equal(preparedJson.assetId, proxyRuntime.store.state.assets[String(proxyToken)].assetId);
-    assert.equal(preparedJson.metadataUrl, `${publicOrigin}/m/${proxyToken}.json#arc3`);
+    assert.equal(preparedJson.metadataUrl, `${publicOrigin}/a/${proxyToken}.png#i`);
+    assert.equal(preparedJson.assetUrl, `${publicOrigin}/a/${proxyToken}.png#i`);
     const preparedMetaBytes = Buffer.from(await (await fetch(`${proxyBase}/m/${proxyToken}.json`)).arrayBuffer());
     const preparedMeta = JSON.parse(preparedMetaBytes.toString('utf8'));
     assert.equal(preparedMeta.image, `${publicOrigin}/a/${proxyToken}.png`);
@@ -989,7 +1081,7 @@ try {
   } finally {
     await new Promise((resolve) => proxyServer.close(resolve));
   }
-  pass('client public origin is used through a reverse proxy and matches the on-chain metadata hash');
+  pass('client public origin is used through a reverse proxy and matches the on-chain ARC-69 note');
 
   // 10. online ledger: Upstash REST storage keeps registry and sales across restarts
   const fakeRedis = new Map();
@@ -1102,12 +1194,12 @@ try {
   // 11. metadata URL length guard
   let threw = false;
   try {
-    collection.metadataForMint(1, 'https://' + 'a'.repeat(90) + '.example.com');
+    collection.arc69ForMint(1, 'https://' + 'a'.repeat(90) + '.example.com');
   } catch (err) {
     threw = /at most 96/.test(err.message);
   }
-  assert.ok(threw, 'long metadata URL rejected');
-  pass('metadata URL over 96 bytes is rejected with a clear error');
+  assert.ok(threw, 'long asset URL rejected');
+  pass('asset URL over 96 bytes is rejected with a clear error');
 
   // 12. NFT holdings: on-chain asset ids map to Toke Pal token ids
   const mappedTokens = tokensFromAssetHoldings(
@@ -1162,6 +1254,435 @@ try {
   assert.equal(plainEvents.seeds.length, 0, 'normal grab misses a seed 80 px away');
   assert.equal(magnetEvents.seeds.length, 1, 'Tail Chase grabs the seed from farther away');
   pass('ten unique Signature Moves and working move physics mods');
+
+  // 14. mastery cap 20 and battle stat scaling
+  assert.equal(MASTERY_MAX, 20);
+  assert.equal(LEVELS_PER_COOLDOWN, 12);
+  assert.equal(HOLO_COOLDOWN_FACTOR, 0.5);
+  assert.equal(holoCooldownMs(LEVEL_COOLDOWN_MS, true), LEVEL_COOLDOWN_MS / 2);
+  assert.equal(holoCooldownMs(BATTLE_COOLDOWN_MS, false), BATTLE_COOLDOWN_MS);
+  assert.equal(COOLDOWN_HOURS, 12);
+  assert.equal(BATTLE_COOLDOWN_MINUTES, 60);
+  assert.equal(BATTLE_COOLDOWN_MS, 60 * 60 * 1000);
+  assert.equal(LEVEL_COOLDOWN_MS, 12 * 60 * 60 * 1000);
+  assert.equal(STICKER_FLING_LIVES, 3);
+  assert.equal(MASTERY_XP.length, 20);
+  assert.equal(levelForXp(0).level, 1);
+  assert.equal(levelForXp(120).level, 2);
+  assert.equal(levelForXp(19000).level, 20);
+  assert.equal(levelForXp(999999).level, 20);
+  assert.equal(levelForXp(999999).maxed, true);
+  const capNote = collection.arc69ForMint(1, PUBLIC, {
+    xp: 999999,
+    level: 99,
+    wins: 12,
+    losses: 4,
+    streak: 3,
+    bestStreak: 5,
+  });
+  assert.ok(capNote.bytes.length <= 1024, 'level 20 note fits in 1,024 bytes');
+  const capJson = JSON.parse(capNote.bytes.toString('utf8'));
+  assert.equal(capJson.properties.level, 20, 'on-chain level is clamped to the cap');
+  assert.equal(capJson.properties.bestStreak, 5);
+  const tokenOne = collection.getToken(1);
+  const lowFighter = buildBattleFighter(tokenOne, 1);
+  const maxFighter = buildBattleFighter(tokenOne, 20);
+  assert.equal(maxFighter.level, 20);
+  assert.ok(maxFighter.maxHp > lowFighter.maxHp, 'higher level has more HP');
+  assert.ok(maxFighter.attack > lowFighter.attack, 'higher level has more attack');
+  assert.equal(buildBattleFighter(tokenOne, 99).level, 20, 'battle level clamps at 20');
+  const sim = simulateBattle(lowFighter, maxFighter, () => 0.5);
+  assert.equal(typeof sim.won, 'boolean');
+  assert.ok(sim.log.length > 0);
+  pass('mastery cap 20, clamped on-chain level, and level-scaled AI battle stats');
+
+  // 15. AI battle server: wins give HSED, XP only comes from Sticker Fling
+  const battleStore = await createStore(path.join(tempDir, 'battle.json'));
+  battleStore.state.assets['1'] = {
+    token: 1,
+    assetId: '900001',
+    metadataBase: PUBLIC,
+    assetUrl: `${PUBLIC}/a/1.png#i`,
+  };
+  battleStore.state.assets['6'] = {
+    token: 6,
+    assetId: '900006',
+    metadataBase: PUBLIC,
+    assetUrl: `${PUBLIC}/a/6.png#i`,
+  };
+  battleStore.state.assets['4'] = {
+    token: 4,
+    assetId: '900004',
+    metadataBase: PUBLIC,
+    assetUrl: `${PUBLIC}/a/4.png#i`,
+  };
+  battleStore.state.mints.demo.push({ token: 2 });
+  await battleStore.save();
+  const battleHolder = algosdk.generateAccount().addr.toString();
+  stubHoldings.set(battleHolder, [
+    { assetId: 900001, amount: 1n },
+    { assetId: 900004, amount: 1n },
+    { assetId: 900006, amount: 1n },
+  ]);
+  const battleSeeds = createSeedKeeper({
+    store: battleStore,
+    algod: stubAlgod,
+    network: config.network,
+    treasury,
+    assetId: 781825618,
+    threshold: 100,
+  });
+  let battleNow = 1_800_000_000_000;
+  const battle = createBattleManager({
+    store: battleStore,
+    collection,
+    algod: stubAlgod,
+    treasury,
+    config: { publicBaseUrl: PUBLIC },
+    network: config.network,
+    seeds: battleSeeds,
+    now: () => battleNow,
+    rng: () => 0.5,
+  });
+
+  // Token 1 loses to AI token 211 with fixed RNG 0.5. No XP and no HSED.
+  const sentBeforeBattle = sent.length;
+  const realLoss = await battle.fight({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(realLoss.mode, 'real');
+  assert.equal(realLoss.player.tokenId, 1);
+  assert.equal(realLoss.enemy.tokenId, 211, 'RNG picks a different AI token');
+  assert.equal(realLoss.enemy.level, 1);
+  assert.equal(realLoss.won, false);
+  assert.equal(realLoss.progress.xp, 0, 'battle loss grants no XP');
+  assert.equal(realLoss.progress.level, 1, 'battle loss does not raise the level');
+  assert.equal(realLoss.progress.battles, 1);
+  assert.equal(realLoss.progress.wins, 0);
+  assert.equal(realLoss.progress.losses, 1);
+  assert.equal(realLoss.progress.streak, 0);
+  assert.equal(realLoss.progress.bestStreak, 0);
+  assert.equal(realLoss.seedReward.amount, 0);
+  assert.equal(realLoss.seedReward.balance, null);
+  assert.equal(realLoss.chain.status, 'confirmed');
+  assert.ok(realLoss.chain.txId);
+  assert.equal(sent.length, sentBeforeBattle + 1, 'battle writes one ARC-69 update');
+  const battleUpdate = algosdk.decodeSignedTransaction(new Uint8Array(sent[sent.length - 1].blobs[0])).txn;
+  assert.equal(battleUpdate.type, 'acfg');
+  assert.equal(battleUpdate.sender.toString(), treasury.address);
+  assert.equal(battleUpdate.assetConfig.assetIndex, 900001n);
+  assert.equal(battleUpdate.assetConfig.manager.toString(), treasury.address);
+  const firstBattleNote = JSON.parse(Buffer.from(battleUpdate.note).toString('utf8'));
+  assert.equal(firstBattleNote.properties.wins, 0);
+  assert.equal(firstBattleNote.properties.losses, 1);
+  assert.equal(firstBattleNote.properties.streak, 0);
+  assert.equal(firstBattleNote.properties.bestStreak, 0);
+  assert.equal(firstBattleNote.properties.xp, 0);
+  assert.equal(firstBattleNote.properties.level, 1);
+
+  // Token 6 beats AI token 211 with fixed RNG 0.5. Win gives HSED, still no XP.
+  const sentBeforeWin = sent.length;
+  const realWin = await battle.fight({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(realWin.player.tokenId, 6);
+  assert.equal(realWin.enemy.tokenId, 211);
+  assert.equal(realWin.won, true);
+  assert.equal(realWin.progress.xp, 0, 'battle win grants no XP');
+  assert.equal(realWin.progress.level, 1, 'battle win does not raise the level');
+  assert.equal(realWin.progress.wins, 1);
+  assert.equal(realWin.progress.losses, 0);
+  assert.equal(realWin.progress.streak, 1);
+  assert.equal(realWin.progress.bestStreak, 1);
+  assert.equal(realWin.seedReward.amount, 10, 'win gives 10 HSED');
+  assert.equal(realWin.seedReward.balance, 10);
+  assert.equal(realWin.seedReward.error, null);
+  assert.equal(battleStore.state.profiles[battleHolder].seeds, 10, 'HSED lands in the wallet seed profile');
+  assert.equal(realWin.chain.status, 'confirmed');
+  assert.equal(sent.length, sentBeforeWin + 1, 'win updates token 6 ARC-69 note');
+  const winTxn = algosdk.decodeSignedTransaction(new Uint8Array(sent[sent.length - 1].blobs[0])).txn;
+  assert.equal(winTxn.assetConfig.assetIndex, 900006n);
+  const winNote = JSON.parse(Buffer.from(winTxn.note).toString('utf8'));
+  assert.equal(winNote.properties.wins, 1);
+  assert.equal(winNote.properties.losses, 0);
+  assert.equal(winNote.properties.streak, 1);
+  assert.equal(winNote.properties.bestStreak, 1);
+  assert.equal(winNote.properties.xp, 0);
+  assert.equal(winNote.properties.level, 1);
+
+  // Sticker Fling XP is the only thing that levels a card.
+  const sentBeforeXp = sent.length;
+  const xpUp = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    amount: 500,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(xpUp.levelUp, true);
+  assert.equal(xpUp.progress.xp, 500);
+  assert.equal(xpUp.progress.level, 3);
+  assert.equal(xpUp.chain.status, 'confirmed');
+  assert.equal(sent.length, sentBeforeXp + 1, 'level-up writes one ARC-69 update');
+  const xpNote = JSON.parse(
+    Buffer.from(algosdk.decodeSignedTransaction(new Uint8Array(sent[sent.length - 1].blobs[0])).txn.note).toString('utf8')
+  );
+  assert.equal(xpNote.properties.xp, 500);
+  assert.equal(xpNote.properties.level, 3);
+  assert.equal(xpNote.properties.losses, 1, 'XP sync keeps the battle record');
+  const xpSmall = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    amount: 1,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(xpSmall.levelUp, false);
+  assert.equal(xpSmall.chain.status, 'skipped');
+  assert.equal(xpSmall.progress.xp, 501);
+  assert.equal(sent.length, sentBeforeXp + 1, 'small XP gains stay off chain');
+
+  // A card gains at most 12 levels, then rests for 12 hours.
+  let cooldownReport = xpSmall;
+  for (let i = 0; i < 20 && !cooldownReport.cooldownStarted; i += 1) {
+    cooldownReport = await battle.addXp({
+      mode: 'real',
+      address: battleHolder,
+      tokenId: 1,
+      amount: 500,
+      baseUrl: PUBLIC,
+    });
+  }
+  assert.equal(cooldownReport.cooldownStarted, true, '12th level gained starts the cooldown');
+  assert.equal(cooldownReport.progress.level, 13);
+  assert.equal(cooldownReport.progress.levelsGained, LEVELS_PER_COOLDOWN);
+  assert.ok(cooldownReport.progress.cooldownUntil, 'cooldown end is exposed');
+  assert.equal(cooldownReport.progress.cooldownRemainingMs, LEVEL_COOLDOWN_MS);
+  assert.equal(
+    Date.parse(cooldownReport.progress.cooldownUntil) - battleNow,
+    LEVEL_COOLDOWN_MS,
+    'rest lasts exactly 12 hours'
+  );
+  const restingXp = cooldownReport.progress.xp;
+  await assert.rejects(
+    () => battle.addXp({ mode: 'real', address: battleHolder, tokenId: 1, amount: 10, baseUrl: PUBLIC }),
+    (err) =>
+      err.code === 'CARD_COOLDOWN' &&
+      err.status === 429 &&
+      err.extra.tokenId === 1 &&
+      err.extra.retryAfterSeconds === 12 * 60 * 60
+  );
+  const duringRest = await battle.progressFor('real');
+  assert.equal(duringRest.progress['1'].xp, restingXp, 'XP does not grow during the cooldown');
+  assert.equal(duringRest.progress['1'].level, 13);
+  const otherCardXp = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+    amount: 10,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(otherCardXp.progress.xp, 10, 'another card can still gain XP while card 1 rests');
+  battleNow += LEVEL_COOLDOWN_MS - 1;
+  await assert.rejects(
+    () => battle.addXp({ mode: 'real', address: battleHolder, tokenId: 1, amount: 1, baseUrl: PUBLIC }),
+    (err) => err.code === 'CARD_COOLDOWN' && err.extra.retryAfterSeconds === 1
+  );
+  battleNow += 1;
+  const afterRest = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    amount: 1,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(afterRest.progress.xp, restingXp + 1, 'XP resumes after 12 hours');
+  assert.equal(afterRest.progress.cooldownUntil, null);
+  assert.equal(afterRest.progress.levelsGained, 0, 'level counter resets after the rest');
+
+  // Losing all lives ends the run and rests that card for 12 hours.
+  const runLost = await battle.reportRunLost({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+  });
+  assert.equal(runLost.progress.runCooldownRemainingMs, LEVEL_COOLDOWN_MS);
+  assert.ok(runLost.progress.runCooldownUntil);
+  assert.equal(
+    Date.parse(runLost.progress.runCooldownUntil) - battleNow,
+    LEVEL_COOLDOWN_MS,
+    'run loss rests the card for 12 hours'
+  );
+  await assert.rejects(
+    () => battle.reportRunLost({ mode: 'real', address: battleHolder, tokenId: 6 }),
+    (err) => err.code === 'RUN_COOLDOWN' && err.status === 429
+  );
+  await assert.rejects(
+    () => battle.addXp({ mode: 'real', address: battleHolder, tokenId: 6, amount: 5, baseUrl: PUBLIC }),
+    (err) =>
+      err.code === 'RUN_COOLDOWN' &&
+      err.extra.tokenId === 6 &&
+      err.extra.retryAfterSeconds === 12 * 60 * 60
+  );
+  const restingRunXp = battleNow;
+  const cardOneAfterRunLoss = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    amount: 1,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(cardOneAfterRunLoss.progress.xp, restingXp + 2, 'another card still gains XP');
+  battleNow += LEVEL_COOLDOWN_MS;
+  const afterRunRest = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+    amount: 5,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(afterRunRest.progress.runCooldownUntil, null, 'the card can be used after 12 hours');
+  assert.equal(afterRunRest.progress.xp, 15, 'XP works again after the run rest');
+  assert.ok(restingRunXp < battleNow);
+
+  // Battles have a 60 minute cooldown per card.
+  const coolFight = await battle.fight({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(coolFight.progress.battleCooldownRemainingMs, BATTLE_COOLDOWN_MS);
+  assert.equal(
+    Date.parse(coolFight.progress.battleCooldownUntil) - battleNow,
+    BATTLE_COOLDOWN_MS,
+    'battle rest lasts 60 minutes'
+  );
+  await assert.rejects(
+    () => battle.fight({ mode: 'real', address: battleHolder, tokenId: 6, baseUrl: PUBLIC }),
+    (err) =>
+      err.code === 'BATTLE_COOLDOWN' &&
+      err.status === 429 &&
+      err.extra.tokenId === 6 &&
+      err.extra.retryAfterSeconds === 60 * 60
+  );
+  battleNow += BATTLE_COOLDOWN_MS - 1000;
+  await assert.rejects(
+    () => battle.fight({ mode: 'real', address: battleHolder, tokenId: 6, baseUrl: PUBLIC }),
+    (err) => err.code === 'BATTLE_COOLDOWN' && err.extra.retryAfterSeconds === 1
+  );
+  battleNow += 1000;
+  const afterBattleRest = await battle.fight({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(afterBattleRest.progress.battleCooldownRemainingMs, BATTLE_COOLDOWN_MS);
+  assert.equal(afterBattleRest.progress.battleCooldownUntil !== null, true, 'next fight starts a new rest');
+  const tokenOneFight = await battle.fight({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 1,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(tokenOneFight.progress.battleCooldownRemainingMs, BATTLE_COOLDOWN_MS, 'each card has its own battle rest');
+
+  // A report cannot push a card past its 12th gained level.
+  battleStore.state.progress['6'] = {
+    ...battleStore.state.progress['6'],
+    xp: 0,
+    levelsGained: 11,
+    cooldownUntil: 0,
+  };
+  const cappedXp = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 6,
+    amount: 500,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(cappedXp.gained, 120, 'XP stops at the next level cap before the rest');
+  assert.equal(cappedXp.progress.xp, 120);
+  assert.equal(cappedXp.progress.level, 2);
+  assert.equal(cappedXp.progress.levelsGained, LEVELS_PER_COOLDOWN);
+  assert.equal(cappedXp.cooldownStarted, true);
+  assert.ok(cappedXp.progress.cooldownUntil);
+
+  // Hologram cards rest half as long for level, run, and battle cooldowns.
+  assert.equal(collection.getToken(4).holo, true, 'token 4 is a hologram card');
+  battleStore.state.progress['4'] = { xp: 0, levelsGained: 11, cooldownUntil: 0 };
+  const holoXp = await battle.addXp({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 4,
+    amount: 500,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(holoXp.cooldownStarted, true);
+  assert.equal(holoXp.progress.cooldownRemainingMs, LEVEL_COOLDOWN_MS / 2, 'holo level rest is 6 hours');
+  assert.equal(Date.parse(holoXp.progress.cooldownUntil) - battleNow, LEVEL_COOLDOWN_MS / 2);
+  const holoRun = await battle.reportRunLost({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 4,
+  });
+  assert.equal(holoRun.progress.runCooldownRemainingMs, LEVEL_COOLDOWN_MS / 2, 'holo run rest is 6 hours');
+  await assert.rejects(
+    () => battle.addXp({ mode: 'real', address: battleHolder, tokenId: 4, amount: 1, baseUrl: PUBLIC }),
+    (err) => err.code === 'CARD_COOLDOWN' && err.extra.retryAfterSeconds === 6 * 60 * 60
+  );
+  const holoFight = await battle.fight({
+    mode: 'real',
+    address: battleHolder,
+    tokenId: 4,
+    baseUrl: PUBLIC,
+  });
+  assert.equal(
+    holoFight.progress.battleCooldownRemainingMs,
+    BATTLE_COOLDOWN_MS / 2,
+    'holo battle rest is 30 minutes'
+  );
+  await assert.rejects(
+    () => battle.fight({ mode: 'real', address: battleHolder, tokenId: 4, baseUrl: PUBLIC }),
+    (err) => err.code === 'BATTLE_COOLDOWN' && err.extra.retryAfterSeconds === 30 * 60
+  );
+
+  // Ownership checks and demo battles.
+  await assert.rejects(
+    () => battle.fight({ mode: 'real', address: algosdk.generateAccount().addr.toString(), tokenId: 1, baseUrl: PUBLIC }),
+    (err) => err.code === 'NOT_OWNER'
+  );
+  await assert.rejects(
+    () => battle.fight({ mode: 'real', address: battleHolder, tokenId: 2, baseUrl: PUBLIC }),
+    (err) => err.code === 'NOT_MINTED'
+  );
+  await assert.rejects(
+    () => battle.fight({ mode: 'real', address: 'not-an-address', tokenId: 1 }),
+    (err) => err.code === 'BAD_ADDRESS'
+  );
+  const sentBeforeDemo = sent.length;
+  const demoFight = await battle.fight({ mode: 'demo', tokenId: 2, baseUrl: PUBLIC });
+  assert.equal(demoFight.chain.status, 'skipped');
+  assert.equal(demoFight.seedReward.amount, 0, 'demo win gives no HSED');
+  assert.equal(demoFight.progress.xp, 0);
+  assert.equal(sent.length, sentBeforeDemo, 'demo battle sends no transaction');
+  assert.equal(demoFight.progress.battles, 1);
+  assert.ok(battleStore.state.progress['demo:2']);
+  const realProgress = await battle.progressFor('real');
+  assert.ok(realProgress.progress['1']);
+  assert.ok(realProgress.progress['6']);
+  assert.equal(realProgress.progress['2'], undefined);
+  const demoProgress = await battle.progressFor('demo');
+  assert.ok(demoProgress.progress['2']);
+  assert.equal(demoProgress.progress['1'], undefined);
+  pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
 
   console.log(`\n${results.length} checks passed.`);
 } finally {

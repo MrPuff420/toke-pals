@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MASTERY_MAX } from '../shared/mastery.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_FILE = path.join(ROOT, 'collection', 'collection.json');
@@ -9,6 +10,7 @@ const DATA_FILE = path.join(ROOT, 'collection', 'collection.json');
 export const ART_DIR = path.join(ROOT, 'docs', 'a');
 export const TOTAL_SUPPLY = 420;
 export const ASSET_URL_MAX_BYTES = 96;
+export const NOTE_MAX_BYTES = 1024;
 
 export function loadCollection() {
   const collection = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
@@ -33,13 +35,18 @@ export class Collection {
     return this.byId.get(Number(id)) || null;
   }
 
-  /** Short metadata URL stored in the ASA. ARC-3 URLs end in #arc3. */
+  /** Legacy ARC-3 metadata URL, kept for the old immutable collection. */
   metadataUrl(id, baseUrl) {
     return `${normalizeBase(baseUrl)}/m/${id}.json#arc3`;
   }
 
   imageUrl(id, baseUrl) {
     return `${normalizeBase(baseUrl)}/a/${id}.png`;
+  }
+
+  /** ARC-69 asset URL points straight at the image, with an image fragment. */
+  arc69AssetUrl(id, baseUrl) {
+    return `${this.imageUrl(id, baseUrl)}#i`;
   }
 
   assertUrlFits(url) {
@@ -81,12 +88,72 @@ export class Collection {
     };
   }
 
+  /** Legacy ARC-3 metadata, kept for the old immutable collection. */
   metadataForMint(id, baseUrl) {
     const metadata = this.buildMetadata(id, baseUrl);
     const bytes = Buffer.from(JSON.stringify(metadata), 'utf8');
     const hash = crypto.createHash('sha256').update(bytes).digest();
     const url = this.assertUrlFits(this.metadataUrl(id, baseUrl));
     return { metadata, bytes, hash, url };
+  }
+
+  /**
+   * Compact ARC-69 metadata stored in the asset config note (1,024 byte max).
+   * Progress fields start at level 1, 0 XP and no battles. The treasury keeps
+   * the manager key so later Sticker Fling or battle results can update them.
+   */
+  buildArc69Metadata(id, baseUrl, progress = {}) {
+    const token = this.getToken(id);
+    if (!token) throw new Error(`Unknown token #${id}`);
+    const base = normalizeBase(baseUrl);
+    const whole = (value, fallback = 0) => {
+      const number = Math.floor(Number(value));
+      return Number.isFinite(number) && number >= 0 ? number : fallback;
+    };
+    return {
+      standard: 'arc69',
+      description: `${token.description} One of ${this.total} one-of-one Toke Pals.`,
+      external_url: `${base}/?nug=${token.id}#nug-${token.id}`,
+      mime_type: 'image/png',
+      properties: {
+        collection: this.data.name,
+        edition: token.id,
+        supply: this.total,
+        pal: token.pal,
+        strain: token.strain,
+        hangout: token.hangout,
+        vibe: token.vibe,
+        finish: token.finish,
+        move: token.move,
+        chill: token.stats.chill,
+        munchies: token.stats.munchies,
+        giggles: token.stats.giggles,
+        zoomies: token.stats.zoomies,
+        level: Math.min(MASTERY_MAX, Math.max(1, whole(progress.level, 1))),
+        xp: whole(progress.xp),
+        wins: whole(progress.wins),
+        losses: whole(progress.losses),
+        streak: whole(progress.streak),
+        bestStreak: Math.max(whole(progress.streak), whole(progress.bestStreak)),
+      },
+    };
+  }
+
+  /** ARC-69 pieces for one mint: note bytes, image URL and image SHA-256. */
+  arc69ForMint(id, baseUrl, progress = {}) {
+    const token = this.getToken(id);
+    if (!token) throw new Error(`Unknown token #${id}`);
+    const metadata = this.buildArc69Metadata(id, baseUrl, progress);
+    const bytes = Buffer.from(JSON.stringify(metadata), 'utf8');
+    if (bytes.length > NOTE_MAX_BYTES) {
+      throw new Error(
+        `ARC-69 metadata for token #${id} is ${bytes.length} bytes, but the note limit is ${NOTE_MAX_BYTES}.`
+      );
+    }
+    const url = this.assertUrlFits(this.arc69AssetUrl(id, baseUrl));
+    const imageHash = Buffer.from(token.imageSha256 || '', 'hex');
+    if (imageHash.length !== 32) throw new Error(`Token #${id} is missing a valid imageSha256.`);
+    return { metadata, bytes, url, imageHash };
   }
 
   summary() {

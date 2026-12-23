@@ -10,6 +10,7 @@ const EMPTY_STATE = () => ({
   attempts: {},
   profiles: {},
   seedAttempts: {},
+  progress: {},
 });
 
 function repairState(raw) {
@@ -25,6 +26,7 @@ function repairState(raw) {
   state.attempts ||= {};
   state.profiles ||= {};
   state.seedAttempts ||= {};
+  state.progress ||= {};
   return state;
 }
 
