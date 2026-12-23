@@ -2746,6 +2746,7 @@ export default function App() {
                 onSeedsEarned={handleSeedsEarned}
                 playRequest={playRequest}
                 onAdopt={() => selectTab('adopt')}
+                active={tab === 'play' && subTabs.play === 'game'}
               />
             </div>
             <div

@@ -2,11 +2,12 @@
  * Sticker Flick: stage data and top-down slingshot physics.
  *
  * All distances are in logical pixels. The board is LOGICAL_W wide; the
- * height follows the board shape (about 540 on a 16:9 desktop board, up to
- * 780 on a 4:3 phone board).
+ * height follows the board shape (about 630 on a 16:9 desktop board, up to
+ * 1991 on a 9:16 phone board). Flick speed and slow-down scale with the
+ * playfield area, so shots feel the same on every board size.
  */
 
-export const LOGICAL_W = 960;
+export const LOGICAL_W = 1120;
 export const ARENA_PAD = 26;
 export const PAL_R = 32;
 export const SEED_R = 17;
@@ -350,6 +351,17 @@ export function arenaFor(viewH) {
   return { x: ARENA_PAD, y: ARENA_PAD, w: LOGICAL_W - ARENA_PAD * 2, h: viewH - ARENA_PAD * 2 };
 }
 
+/** Old 960x540 board arena: the baseline for flick speed on larger fields. */
+const BASE_ARENA_W = 960 - ARENA_PAD * 2;
+const BASE_ARENA_H = 540 - ARENA_PAD * 2;
+
+/** Speed and slow-down scale for a playfield: 1 at the old size, more on bigger boards. */
+export function fieldScaleFor(arena) {
+  const area = Math.max(1, arena.w * arena.h);
+  const scale = Math.sqrt(area / (BASE_ARENA_W * BASE_ARENA_H));
+  return Math.max(1, Math.min(2.4, scale));
+}
+
 /** Place one stage's pal, bowl, gadgets and seeds for the given arena size. */
 export function layoutHole(holeIndex, arena) {
   const hole = HOLES[holeIndex];
@@ -371,13 +383,13 @@ export function layoutHole(holeIndex, arena) {
 }
 
 /** Launch velocity for a slingshot pull: drag away from the pal, release to go. */
-export function flickVelocity(pal, pointer, power = 1, twist = null) {
+export function flickVelocity(pal, pointer, power = 1, twist = null, scale = 1) {
   const dx = pal.x - pointer.x;
   const dy = pal.y - pointer.y;
   const dist = Math.hypot(dx, dy);
   if (dist < 10) return null;
   const pull = Math.min(dist, MAX_PULL);
-  const speed = (pull / MAX_PULL) * MAX_SPEED * power * (twist?.power ?? 1);
+  const speed = (pull / MAX_PULL) * MAX_SPEED * scale * power * (twist?.power ?? 1);
   return { vx: (dx / dist) * speed, vy: (dy / dist) * speed, pull };
 }
 
@@ -402,7 +414,11 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
   const events = {
     bounces: [], seeds: [], golden: null, boosts: [], sticky: false, warps: [], cleared: false, stopped: false,
   };
-  const friction = FRICTION * (twist?.friction ?? 1);
+  const scale = fieldScaleFor(arena);
+  const friction = FRICTION * scale * (twist?.friction ?? 1);
+  const boostPush = BOOST_PUSH * scale;
+  const speedCap = SPEED_CAP * scale;
+  const bowlCatchSpeed = 260 * scale;
   const wallBounce = mods?.wallBounce ?? twist?.wall ?? WALL_BOUNCE;
   const bumperBounce = twist?.bumper ?? BUMPER_BOUNCE;
   const bowlR = BOWL_R + (twist?.bowlPlus ?? 0) + (mods?.bowlPlus ?? 0);
@@ -496,12 +512,12 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
       const across = -rx * b.dy + ry * b.dx;
       if (Math.abs(along) > b.halfLen + PAL_R * 0.45 || Math.abs(across) > b.w / 2) continue;
       b.used = true;
-      let nvx = pal.vx + b.dx * BOOST_PUSH;
-      let nvy = pal.vy + b.dy * BOOST_PUSH;
+      let nvx = pal.vx + b.dx * boostPush;
+      let nvy = pal.vy + b.dy * boostPush;
       const ns = Math.hypot(nvx, nvy);
-      if (ns > SPEED_CAP) {
-        nvx = (nvx / ns) * SPEED_CAP;
-        nvy = (nvy / ns) * SPEED_CAP;
+      if (ns > speedCap) {
+        nvx = (nvx / ns) * speedCap;
+        nvy = (nvy / ns) * speedCap;
       }
       pal.vx = nvx;
       pal.vy = nvy;
@@ -545,7 +561,7 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
     const bdy = layout.bowl.y - pal.y;
     const bd = Math.hypot(bdx, bdy);
     const speedNow = Math.hypot(pal.vx, pal.vy);
-    if (bd < bowlR - 8 && speedNow < 260) {
+    if (bd < bowlR - 8 && speedNow < bowlCatchSpeed) {
       pal.vx = 0;
       pal.vy = 0;
       events.stopped = true;
@@ -554,8 +570,8 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
     }
     if (bd < bowlR + 6 + bowlPull) {
       const inv = 1 / (bd || 1);
-      pal.vx = (pal.vx + bdx * inv * 1500 * h) * 0.92;
-      pal.vy = (pal.vy + bdy * inv * 1500 * h) * 0.92;
+      pal.vx = (pal.vx + bdx * inv * 1500 * scale * h) * 0.92;
+      pal.vy = (pal.vy + bdy * inv * 1500 * scale * h) * 0.92;
     }
   }
   return events;

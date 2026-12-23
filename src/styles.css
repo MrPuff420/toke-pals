@@ -1678,18 +1678,100 @@ button {
   html { scroll-behavior: auto; }
 }
 
-/* ---------- munchies run ---------- */
+/* ---------- sticker flick: full page game ---------- */
 .game { max-width: 1220px; margin: 0 auto; padding: 46px 24px 10px; }
-.game-head { margin-bottom: 18px; }
-.game-head h2 {
-  margin: 8px 0 0;
-  font-size: clamp(1.7rem, 3.4vw, 2.5rem);
-  line-height: 1.05;
-  letter-spacing: -0.02em;
+.hub .hub-subpanel > .game { max-width: none; padding: 26px 0 46px; }
+.game.game-full {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  background: var(--bg-deep);
+  overscroll-behavior: contain;
 }
+.hub .hub-subpanel > .game.game-full { max-width: none; padding: 0; }
+.hub-panel:not([hidden]):has(.game-full) { animation: none; }
+.flick-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+}
+.game.game-full .flick-frame {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 1760px;
+  height: 100%;
+  margin: 0 auto;
+  padding: calc(6px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom));
+}
+.game:not(.game-full) .flick-frame { max-width: 1220px; margin: 0 auto; }
+.flick-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  flex: none;
+  min-width: 0;
+}
+.flick-top-left, .flick-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.flick-top-stage {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--lav);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 30vw;
+}
+.flick-top-stage b { color: var(--yellow); font-weight: 500; }
+.flick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 9px;
+  font-size: 0.58rem;
+  line-height: 1.1;
+  white-space: nowrap;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.flick-cards-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 2px solid var(--ink);
+  object-fit: cover;
+  display: block;
+  background: var(--bg-deep);
+  flex: none;
+}
+.flick-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  container-type: size;
+}
+.game:not(.game-full) .flick-stage { height: min(68vh, 720px); }
 .game-board {
   position: relative;
-  aspect-ratio: 16 / 9;
   border: 3px solid var(--ink);
   border-radius: 22px;
   overflow: hidden;
@@ -1700,7 +1782,112 @@ button {
   -webkit-user-select: none;
   cursor: grab;
 }
+/* Fit the board in the stage at a 16:9 (wide) to 9:16 (tall) shape. */
+.flick-stage .game-board {
+  width: 100%;
+  height: 100%;
+  width: min(100cqw, 100cqh * 16 / 9);
+  height: min(100cqh, 100cqw * 9 / 16);
+}
+@media (orientation: portrait) {
+  .flick-stage .game-board {
+    width: min(100cqw, 100cqh * 9 / 16);
+    height: min(100cqh, 100cqw * 16 / 9);
+  }
+}
 .game-board:active { cursor: grabbing; }
+.flick-move-btn {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 2;
+  max-width: calc(100% - 28px);
+  padding: 11px 15px;
+  font-size: 0.68rem;
+  box-shadow: 4px 4px 0 var(--shadow);
+}
+.flick-move-btn.is-active { background: var(--yellow); }
+.flick-move-btn.is-used { opacity: 0.7; }
+
+/* Slide-in card and rules sheets. */
+.flick-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(10, 5, 24, 0.62);
+  backdrop-filter: blur(2px);
+}
+.flick-sheet {
+  width: min(460px, 100vw);
+  height: 100%;
+  overflow-y: auto;
+  padding: 16px 16px 24px;
+  background: var(--bg);
+  color: var(--cream);
+  border-left: 3px solid var(--ink);
+  box-shadow: -8px 0 0 rgba(15, 9, 34, 0.45);
+  animation: flick-sheet-in 0.2s ease both;
+}
+.flick-sheet-rules { width: min(520px, 100vw); }
+@keyframes flick-sheet-in {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: none; }
+}
+.flick-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.flick-sheet-head .label { color: var(--yellow); opacity: 1; }
+.flick-sheet-head h2 {
+  margin: 4px 0 0;
+  font-size: 1.45rem;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+.flick-sheet .spotlight { margin-bottom: 14px; }
+.flick-sheet .card-picker {
+  max-height: none;
+  overflow: visible;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  padding-right: 2px;
+}
+.flick-sheet .signature-bar { margin-top: 4px; }
+.flick-sheet-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 0 4px;
+  font-size: 0.86rem;
+  color: #cfc3ef;
+}
+.flick-sheet-empty p { margin: 0; }
+.flick-rules-stage {
+  margin: 0 0 12px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: #cfc3ef;
+}
+.flick-rules-stage strong { color: var(--cream); }
+.flick-rules { display: flex; flex-direction: column; gap: 12px; }
+.flick-rules section {
+  padding: 10px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.flick-rules h3 {
+  margin: 0 0 4px;
+  font-family: var(--font-pixel);
+  font-size: 0.68rem;
+  color: var(--yellow);
+}
+.flick-rules p { margin: 0; font-size: 0.84rem; line-height: 1.5; color: var(--cream); }
 .game-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 
 .game-hud {
@@ -1829,13 +2016,39 @@ button {
   .stage-chip { font-size: 0.54rem; padding: 4px 7px; }
 }
 @media (max-width: 640px) {
-  .game { padding: 34px 16px 6px; }
-  .game-board { aspect-ratio: 4 / 3; border-radius: 16px; box-shadow: 5px 5px 0 var(--shadow); }
+  .game:not(.game-full) { padding: 34px 16px 6px; }
+  .game-board { border-radius: 16px; box-shadow: 5px 5px 0 var(--shadow); }
   .game-hud { top: 8px; left: 8px; right: 8px; }
-  .hud-pill { font-size: 0.6rem; padding: 6px 8px; }
+  .hud-pill { font-size: 0.56rem; padding: 5px 7px; gap: 4px; }
+  .hud-pill b { font-size: 0.5rem; }
   .game-panel { padding: 14px 14px 16px; gap: 6px; border-radius: 16px; }
   .game-tip { font-size: 0.8rem; }
-  .game-foot { font-size: 0.6rem; }
+  .game.game-full .flick-frame {
+    gap: 6px;
+    padding: calc(6px + env(safe-area-inset-top)) 8px calc(8px + env(safe-area-inset-bottom));
+  }
+  .flick-top-stage { display: none; }
+  .flick-btn { padding: 7px 7px; font-size: 0.52rem; gap: 4px; box-shadow: 2px 2px 0 var(--shadow); }
+  .flick-cards-thumb { display: none; }
+  .flick-move-btn { right: 10px; bottom: 10px; padding: 8px 10px; font-size: 0.56rem; }
+  .flick-sheet-backdrop { align-items: flex-end; justify-content: center; }
+  .flick-sheet {
+    width: 100%;
+    height: auto;
+    max-height: 86dvh;
+    border-left: 0;
+    border-top: 3px solid var(--ink);
+    border-radius: 20px 20px 0 0;
+    padding: 14px 14px calc(18px + env(safe-area-inset-bottom));
+    box-shadow: 0 -8px 0 rgba(15, 9, 34, 0.45);
+    animation-name: flick-sheet-up;
+  }
+  @keyframes flick-sheet-up {
+    from { opacity: 0; transform: translateY(30px); }
+    to { opacity: 1; transform: none; }
+  }
+  .flick-sheet .card-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .flick-rules p { font-size: 0.8rem; }
 }
 
 /* ---------- pal picker + restart bar ---------- */
@@ -2382,7 +2595,6 @@ button {
   border-radius: 16px;
   box-shadow: 5px 5px 0 var(--shadow);
 }
-.hub .hub-subpanel > .game,
 .hub .hub-subpanel > .battle,
 .hub .hub-subpanel > .book,
 .hub .hub-subpanel > .paldex {
@@ -2401,7 +2613,6 @@ button {
   .hub-tab-badge { font-size: 0.5rem; padding: 1px 5px; }
   .sub-tabs { margin-top: 14px; padding: 5px; }
   .sub-tab { padding: 8px 11px; font-size: 0.64rem; }
-  .hub .hub-subpanel > .game,
   .hub .hub-subpanel > .battle,
   .hub .hub-subpanel > .book,
   .hub .hub-subpanel > .paldex { padding: 22px 0 36px; }
