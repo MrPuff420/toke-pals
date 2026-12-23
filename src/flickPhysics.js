@@ -418,7 +418,6 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
   const friction = FRICTION * scale * (twist?.friction ?? 1);
   const boostPush = BOOST_PUSH * scale;
   const speedCap = SPEED_CAP * scale;
-  const bowlCatchSpeed = 260 * scale;
   const wallBounce = mods?.wallBounce ?? twist?.wall ?? WALL_BOUNCE;
   const bumperBounce = twist?.bumper ?? BUMPER_BOUNCE;
   const bowlR = BOWL_R + (twist?.bowlPlus ?? 0) + (mods?.bowlPlus ?? 0);
@@ -446,6 +445,8 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
     const k = next / sp;
     pal.vx *= k;
     pal.vy *= k;
+    let prevX = pal.x;
+    let prevY = pal.y;
     pal.x += pal.vx * h;
     pal.y += pal.vy * h;
 
@@ -535,6 +536,8 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
         pal.y = b.y + (pal.vy / spNow) * (PORTAL_R + PAL_R * 0.5);
         pal.x = Math.min(right, Math.max(left, pal.x));
         pal.y = Math.min(bottom, Math.max(top, pal.y));
+        prevX = pal.x;
+        prevY = pal.y;
         layout.portalCool = PORTAL_COOLDOWN;
         events.warps.push({ from: a, to: b });
         break;
@@ -556,18 +559,30 @@ export function stepPal(pal, layout, arena, dt, twist = null, mods = null) {
       }
     }
 
-    // Snack bowl: a slow pal near the bowl rolls in; a slow pal inside drops in.
-    const bdx = layout.bowl.x - pal.x;
-    const bdy = layout.bowl.y - pal.y;
-    const bd = Math.hypot(bdx, bdy);
-    const speedNow = Math.hypot(pal.vx, pal.vy);
-    if (bd < bowlR - 8 && speedNow < bowlCatchSpeed) {
+    // Snack bowl: any pal that reaches the bowl drops in. Check the whole
+    // step so a fast pal cannot skip across the opening between substeps.
+    const bowlCatchR = bowlR - 8;
+    const segX = pal.x - prevX;
+    const segY = pal.y - prevY;
+    const segLen2 = segX * segX + segY * segY;
+    const toBowlX = layout.bowl.x - prevX;
+    const toBowlY = layout.bowl.y - prevY;
+    const along = segLen2 > 0 ? Math.max(0, Math.min(1, (toBowlX * segX + toBowlY * segY) / segLen2)) : 0;
+    const closestX = prevX + segX * along;
+    const closestY = prevY + segY * along;
+    const bowlDist = Math.hypot(layout.bowl.x - closestX, layout.bowl.y - closestY);
+    if (bowlDist <= bowlCatchR) {
+      pal.x = layout.bowl.x;
+      pal.y = layout.bowl.y;
       pal.vx = 0;
       pal.vy = 0;
       events.stopped = true;
       events.cleared = true;
       return events;
     }
+    const bdx = layout.bowl.x - pal.x;
+    const bdy = layout.bowl.y - pal.y;
+    const bd = Math.hypot(bdx, bdy);
     if (bd < bowlR + 6 + bowlPull) {
       const inv = 1 / (bd || 1);
       pal.vx = (pal.vx + bdx * inv * 1500 * scale * h) * 0.92;
