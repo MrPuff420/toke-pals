@@ -987,7 +987,7 @@ const CARD_POWERS = [
   {
     tag: '01 · Play your pal',
     title: 'Your card is your player',
-    text: 'Every card you own joins Sticker Flick with its own Zoomies, Munchies, strain twist and Home Turf bonus. Starter pals are free practice; your cards hit harder.',
+    text: 'Every card you own joins Sticker Flick with its own Zoomies, Munchies, strain twist and Home Turf bonus. Adopt a pal to get a playable card.',
   },
   {
     tag: '02 · Signature move',
@@ -2745,6 +2745,7 @@ export default function App() {
                 onRunLost={handleRunLost}
                 onSeedsEarned={handleSeedsEarned}
                 playRequest={playRequest}
+                onAdopt={() => selectTab('adopt')}
               />
             </div>
             <div

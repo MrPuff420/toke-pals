@@ -20,7 +20,7 @@ import { playSound, unlockSound } from './sound.js';
  *   - Gadgets: boost pads, sticky syrup puddles, spinners, warp rings and a
  *     golden seed (3x) show up in the second stage of each hangout.
  *
- * Play a starter pal for base rules, or pick a card you own. A card brings:
+ * Pick a card you own. Each card brings:
  *   - its own Zoomies and Munchies stats (flick power, seed points)
  *   - its strain twist (one rule change for each of the 7 strains)
  *   - Home Turf: a bonus when the card's hangout matches the stage
@@ -28,8 +28,6 @@ import { playSound, unlockSound } from './sound.js';
  *   - Spotlight x2 score when the card is today's spotlight card
  *   - Signature Move: one active move per stage, tied to the card's pal
  *   - Mastery: cleared stages earn XP; each level adds +5% score (max Lv 20)
- *
- * Starter pals play by base rules and do not earn card Mastery.
  *
  * Clearing all twelve stages ends the run and rests that pal for 12 hours,
  * the same as losing all three lives. Hologram cards rest half as long.
@@ -569,29 +567,6 @@ function stageGadgets(stage) {
 }
 
 /**
- * The ten starter pals (first Couch Fort card for each pal). They play by
- * base rules: no strain twist, no Home Turf.
- */
-function buildStarters(tokens) {
-  const starters = [];
-  const seen = new Set();
-  for (const t of tokens || []) {
-    if (t.hangoutSlug !== 'couch-fort' || seen.has(t.palSlug)) continue;
-    seen.add(t.palSlug);
-    starters.push({
-      slug: t.palSlug,
-      palSlug: t.palSlug,
-      name: t.pal,
-      pal: t.pal,
-      tokenId: t.id,
-      zoomies: t.stats?.zoomies ?? 5,
-      munchies: t.stats?.munchies ?? 5,
-    });
-  }
-  return starters;
-}
-
-/**
  * Cards in the player's box. A card is "gold" when all 7 strains of that
  * pal in that hangout are owned (the 7-card gold sticker set).
  */
@@ -622,6 +597,7 @@ export default function StickerFlick({
   onRunLost = null,
   onSeedsEarned = null,
   playRequest = null,
+  onAdopt = null,
 }) {
   const boardRef = useRef(null);
   const canvasRef = useRef(null);
@@ -633,8 +609,8 @@ export default function StickerFlick({
   const [localRest, setLocalRest] = useState(readRest);
   const onRunLostRef = useRef(onRunLost);
   onRunLostRef.current = (info) => {
-    if (!info) return;
-    const key = info.kind === 'card' && info.id ? `card-${info.id}` : `starter-${info.slug}`;
+    if (!info || info.kind !== 'card' || !info.id) return;
+    const key = `card-${info.id}`;
     const now = Date.now();
     const until = now + holoCooldownMs(LEVEL_COOLDOWN_MS, info.holo);
     setLocalRest((prev) => {
@@ -648,9 +624,8 @@ export default function StickerFlick({
       return next;
     });
     setClock(now);
-    if (info.kind === 'card' && info.id) onRunLost?.(info.id);
+    onRunLost?.(info.id);
   };
-  const starters = useMemo(() => buildStarters(tokens), [tokens]);
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {
     const isCooling = (at) =>
@@ -691,22 +666,20 @@ export default function StickerFlick({
       },
     };
   }), [ownedBase, progress, clock, localRest]);
-  const [pick, setPick] = useState({ kind: 'starter', slug: 'doobie-dog' });
-  const ownedSel = pick.kind === 'card' ? owned.find((c) => c.id === pick.id) || null : null;
+  const [pickId, setPickId] = useState(null);
+  useEffect(() => {
+    if (!owned.length) {
+      if (pickId !== null) setPickId(null);
+      return;
+    }
+    if (!pickId || !owned.some((card) => card.id === pickId)) setPickId(owned[0].id);
+  }, [owned, pickId]);
+  const ownedSel = owned.find((c) => c.id === pickId) || null;
   const isCard = Boolean(ownedSel);
-  const starter =
-    starters.find((p) => p.slug === (pick.kind === 'starter' ? pick.slug : '')) ||
-    starters.find((p) => p.slug === 'doobie-dog') ||
-    starters[0] ||
-    null;
-  const sel = isCard ? ownedSel.token : starter;
-  const starterRestUntil = !isCard && starter ? Number(localRest?.[`starter-${starter.slug}`]) || 0 : 0;
-  const starterCooldown = starterRestUntil > clock
-    ? { until: starterRestUntil, remainingMs: starterRestUntil - clock, reason: 'run', levelsPerCooldown: LEVELS_PER_COOLDOWN }
-    : null;
-  const selName = sel?.pal || 'Doobie Dog';
-  const twist = isCard ? twistForStrain(sel.strain) : null;
-  const move = isCard ? ownedSel.move : null;
+  const sel = ownedSel?.token || null;
+  const selName = sel?.pal || 'your pal';
+  const twist = ownedSel ? twistForStrain(sel.strain) : null;
+  const move = ownedSel?.move || null;
   const spotlightCard = spotlightId ? (tokens || [])[spotlightId - 1] || null : null;
   const spotlightActive = Boolean(isCard && spotlightCard && sel.id === spotlightCard.id);
   const ownedSet = useMemo(() => new Set(ownedIds || []), [ownedIds]);
@@ -714,28 +687,28 @@ export default function StickerFlick({
   const spotlightCooldown = spotlightCard ? owned.find((card) => card.id === spotlightCard.id)?.cooldown || null : null;
 
   const activeInfo = useMemo(() => {
-    if (!sel) return null;
+    if (!sel || !ownedSel) return null;
     return {
-      kind: isCard ? 'card' : 'starter',
-      id: isCard ? sel.id : null,
+      kind: 'card',
+      id: sel.id,
       name: sel.pal,
       slug: sel.palSlug || sel.slug,
       tokenId: sel.id,
       strain: sel.strain || null,
       hangoutSlug: sel.hangoutSlug || null,
-      zoomies: sel.stats?.zoomies ?? sel.zoomies ?? 5,
-      munchies: sel.stats?.munchies ?? sel.munchies ?? 5,
+      zoomies: sel.stats?.zoomies ?? 5,
+      munchies: sel.stats?.munchies ?? 5,
       twist,
-      gold: isCard ? ownedSel.gold : false,
-      spotlight: isCard && Boolean(spotlightCard && sel.id === spotlightCard.id),
-      move: isCard ? ownedSel.move : null,
-      masteryXp: isCard ? ownedSel.mastery.xp : 0,
-      masteryLevel: isCard ? ownedSel.mastery.level : 0,
-      masteryMult: isCard ? ownedSel.mastery.mult : 1,
-      cooling: isCard ? Boolean(ownedSel.cooldown) : Boolean(starterCooldown),
-      holo: isCard ? Boolean(sel.holo) : false,
+      gold: ownedSel.gold,
+      spotlight: Boolean(spotlightCard && sel.id === spotlightCard.id),
+      move: ownedSel.move,
+      masteryXp: ownedSel.mastery.xp,
+      masteryLevel: ownedSel.mastery.level,
+      masteryMult: ownedSel.mastery.mult,
+      cooling: Boolean(ownedSel.cooldown),
+      holo: Boolean(sel.holo),
     };
-  }, [sel, isCard, ownedSel, twist, spotlightCard, starterCooldown]);
+  }, [sel, ownedSel, twist, spotlightCard]);
 
   const [hud, setHud] = useState(() => ({
           status: 'idle', hole: 0, flicks: 0, score: 0, seeds: 0, stars: 0, totalStars: 0,
@@ -783,11 +756,7 @@ export default function StickerFlick({
       layout: layoutHole(0, arenaFor(viewH0)),
       pal: { x: 0, y: 0, vx: 0, vy: 0, tilt: 0, pop: 0 },
       palSlug: 'doobie-dog',
-      card: {
-        kind: 'starter', id: null, name: 'Doobie Dog', slug: 'doobie-dog', tokenId: null,
-        strain: null, hangoutSlug: null, zoomies: 4, munchies: 6, twist: null, gold: false, spotlight: false,
-        move: null, masteryXp: 0, masteryLevel: 0, masteryMult: 1,
-      },
+      card: null,
       dragging: false,
       pointer: null,
       particles: [],
@@ -824,15 +793,15 @@ export default function StickerFlick({
     // Current card + stage rules, read when a flick or a score happens.
     const stageNow = () => HOLES[Math.max(0, Math.min(g.hole, HOLES.length - 1))];
     const budgetNow = () => flickBudget(stageNow()) + g.extraFlicks;
-    const isHome = () => Boolean(g.card?.kind === 'card' && g.card.hangoutSlug === stageNow().slug);
+    const isHome = () => Boolean(g.card && g.card.hangoutSlug === stageNow().slug);
     const scoreMul = () =>
-      (g.card?.kind === 'card' && g.card.spotlight ? 2 : 1) *
-      (g.card.masteryMult || 1) *
+      (g.card?.spotlight ? 2 : 1) *
+      (g.card?.masteryMult || 1) *
       (g.moveMods.scoreMul || 1);
 
     /** Add Mastery XP to the selected card and report it up to the app. */
     const awardXp = (amount) => {
-      if (g.card?.kind !== 'card' || !g.card.id || g.card.cooling || amount <= 0) return;
+      if (!g.card || !g.card.id || g.card.cooling || amount <= 0) return;
       const before = levelForXp(g.card.masteryXp || 0);
       g.card.masteryXp = before.xp + amount;
       const after = levelForXp(g.card.masteryXp);
@@ -847,14 +816,16 @@ export default function StickerFlick({
     };
     // Full flick power: Zoomies, the strain's power twist (Red Dragon) and Home Turf.
     const powerNow = () =>
-      powerForZoomies(g.card.zoomies) *
-      (g.card.twist?.power ?? 1) *
-      (isHome() ? HOME_POWER : 1);
+      g.card
+        ? powerForZoomies(g.card.zoomies) * (g.card.twist?.power ?? 1) * (isHome() ? HOME_POWER : 1)
+        : 1;
     const seedPointsNow = () =>
-      seedPointsForMunchies(g.card.munchies) +
-      (g.card.twist?.seedBonus ?? 0) +
-      (isHome() ? HOME_SEEDS : 0) +
-      (g.card.kind === 'card' && g.card.gold ? GOLD_SEEDS : 0);
+      g.card
+        ? seedPointsForMunchies(g.card.munchies) +
+          (g.card.twist?.seedBonus ?? 0) +
+          (isHome() ? HOME_SEEDS : 0) +
+          (g.card.gold ? GOLD_SEEDS : 0)
+        : 10;
 
     const setHole = () => {
       g.layout = layoutHole(g.hole, g.arena);
@@ -948,16 +919,17 @@ export default function StickerFlick({
 
     /** Rest the current card after a lost run or a full 12-stage clear. */
     const reportRunEnd = () => {
+      if (!g.card?.id) return;
       onRunLostRef.current?.({
-        kind: g.card?.kind || 'starter',
-        id: g.card?.id ?? null,
-        slug: g.card?.slug || 'doobie-dog',
-        holo: Boolean(g.card?.holo),
+        kind: 'card',
+        id: g.card.id,
+        slug: g.card.slug,
+        holo: Boolean(g.card.holo),
       });
     };
 
     const start = () => {
-      if (!g.ready || g.resting) return;
+      if (!g.ready || g.resting || !g.card) return;
       g.hole = 0;
       g.score = 0;
       g.seeds = 0;
@@ -1163,8 +1135,9 @@ export default function StickerFlick({
       return true;
     };
 
-    /** Apply a pick (starter pal or owned card); changing the pick replays the current stage. */
+    /** Apply an owned card pick; changing the pick replays the current stage. */
     g.setCard = (info) => {
+      if (!info) return;
       const prev = g.card;
       const wasResting = g.resting;
       g.card = info;
@@ -1655,14 +1628,14 @@ export default function StickerFlick({
     };
   }, []);
 
-  // Feed the selected card (or starter pal) into the running game.
+  // Feed the selected card into the running game.
   useEffect(() => {
     if (activeInfo) gameRef.current?.setCard?.(activeInfo);
   }, [activeInfo]);
 
   // A "Play this card" click from the card modal selects that owned card.
   useEffect(() => {
-    if (playRequest && ownedSet.has(playRequest.id)) setPick({ kind: 'card', id: playRequest.id });
+    if (playRequest && ownedSet.has(playRequest.id)) setPickId(playRequest.id);
   }, [playRequest, ownedSet]);
 
   // Keep the engine's sound switch in sync with the button.
@@ -1758,7 +1731,7 @@ export default function StickerFlick({
       (homeActive ? HOME_SEEDS : 0)
     : 10;
   const gadgets = stageGadgets(stage);
-  const activeCooldown = isCard ? ownedSel?.cooldown || null : starterCooldown;
+  const activeCooldown = ownedSel?.cooldown || null;
   const restingNow = Boolean(activeCooldown);
   const lostRestMs = activeCooldown?.remainingMs || LEVEL_COOLDOWN_MS;
 
@@ -1768,15 +1741,15 @@ export default function StickerFlick({
         <span className="kicker">Sticker Flick · {stage.name}</span>
         <h2 id="game-title">Flick {selName}.</h2>
         <p className="section-lead">
-          Pick a starter pal for base play, or pick a card you own for its strain twist and Home Turf
-          bonus. Drag back from your pal and let go. Grab seeds in one flick for combo points. Bank off
-          walls, bumpers, boost pads and warp rings for trick points. Drop slowly into the snack bowl.
-          Stages 1–{LATE_STAGE - 1} give par + 2 flicks. Stages {LATE_STAGE}–{HOLES.length} give par + 1.
-          Each run gives you {STICKER_FLING_LIVES} lives: a failed stage or a stage restart uses one life,
-          and the run ends at 0 lives. Restart stage or a new pick replays only this stage and keeps your
-          earlier progress.           Owned cards also bring a Signature Move once per stage and earn           Mastery XP
-          for a score bonus. A card rests for {COOLDOWN_HOURS} hours after a full {HOLES.length}-stage run
-          or after it gains {LEVELS_PER_COOLDOWN} levels. Hologram cards rest half as long.
+          Pick a card you own for its strain twist and Home Turf bonus. Drag back from your pal and let go.
+          Grab seeds in one flick for combo points. Bank off walls, bumpers, boost pads and warp rings for
+          trick points. Drop slowly into the snack bowl. Stages 1–{LATE_STAGE - 1} give par + 2 flicks.
+          Stages {LATE_STAGE}–{HOLES.length} give par + 1. Each run gives you {STICKER_FLING_LIVES} lives:
+          a failed stage or a stage restart uses one life, and the run ends at 0 lives. Restart stage or a
+          new pick replays only this stage and keeps your earlier progress. Every card brings a Signature
+          Move once per stage and earns Mastery XP for a score bonus. A card rests for {COOLDOWN_HOURS} hours
+          after a full {HOLES.length}-stage run or after it gains {LEVELS_PER_COOLDOWN} levels. Hologram
+          cards rest half as long.
         </p>
       </div>
 
@@ -1801,7 +1774,7 @@ export default function StickerFlick({
               type="button"
               className="btn btn-lime btn-sm spotlight-btn"
               disabled={Boolean(spotlightCooldown)}
-              onClick={() => setPick({ kind: 'card', id: spotlightCard.id })}
+                              onClick={() => setPickId(spotlightCard.id)}
             >
               {spotlightCooldown ? `Resting ${restLabel(spotlightCooldown.remainingMs)}` : 'Play it'}
             </button>
@@ -1814,56 +1787,43 @@ export default function StickerFlick({
         <span className="label">Pick your card</span>
         <span className="pal-pick-info" aria-live="polite">
           {sel ? (
-            isCard ? (
-              <>
-                <strong>{sel.pal}</strong> · card #{pad(sel.id)}{' '}
-                {sel.holo && <span className="pick-holo">★ HOLO</span>} · {sel.strain}
-                {twist ? ` “${twist.twist}”: ${twist.blurb}` : ''} · Zoomies {sel.stats?.zoomies ?? 5}: flick
-                power ×{powerShown.toFixed(2)} · Munchies {sel.stats?.munchies ?? 5}: seeds give{' '}
-                {seedShown} points · Mastery Lv {ownedSel.mastery.level}
-                {ownedSel.mastery.level > 1 ? ` (+${bonusPctForLevel(ownedSel.mastery.level)}% score)` : ''}
-                {activeCooldown ? ` · Resting ${restLabel(activeCooldown.remainingMs)} (no Mastery XP)` : ''}
-              </>
-            ) : (
-              <>
-                <strong>{sel.pal}</strong> · starter pal — Zoomies {sel.zoomies}: flick power ×
-                {powerShown.toFixed(2)} · Munchies {sel.munchies}: seeds give {seedShown} points
-              </>
-            )
-          ) : (
+            <>
+              <strong>{sel.pal}</strong> · card #{pad(sel.id)}{' '}
+              {sel.holo && <span className="pick-holo">★ HOLO</span>} · {sel.strain}
+              {twist ? ` “${twist.twist}”: ${twist.blurb}` : ''} · Zoomies {sel.stats?.zoomies ?? 5}: flick
+              power ×{powerShown.toFixed(2)} · Munchies {sel.stats?.munchies ?? 5}: seeds give{' '}
+              {seedShown} points · Mastery Lv {ownedSel.mastery.level}
+              {ownedSel.mastery.level > 1 ? ` (+${bonusPctForLevel(ownedSel.mastery.level)}% score)` : ''}
+              {activeCooldown ? ` · Resting ${restLabel(activeCooldown.remainingMs)} (no Mastery XP)` : ''}
+            </>
+          ) : owned.length ? (
             'Loading pals…'
+          ) : (
+            'No cards in your box yet.'
           )}
         </span>
         {sel && (
           <div className="bonus-tags">
-            {isCard ? (
-              <>
-                {homeActive ? (
-                  <span className="bonus-tag is-on">Home Turf · ×{HOME_POWER} power, +{HOME_SEEDS} per seed</span>
-                ) : (
-                  <span className="bonus-tag">Home Turf bonus at {sel.hangout}</span>
-                )}
-                {sel.holo && <span className="bonus-tag is-holo">★ Holo · half rest time</span>}
-                {ownedSel.gold && <span className="bonus-tag is-gold">★ Gold sticker · +{GOLD_SEEDS} per seed</span>}
-                {spotlightActive && <span className="bonus-tag is-spot">★ Spotlight · 2× score today</span>}
-                {ownedSel.mastery.level > 1 && (
-                  <span className="bonus-tag is-mastery">
-                    ★ Mastery Lv {ownedSel.mastery.level} · +{bonusPctForLevel(ownedSel.mastery.level)}% score
-                  </span>
-                )}
-                {activeCooldown && (
-                  <span className="bonus-tag is-rest">
-                    Resting · back in {restLabel(activeCooldown.remainingMs)} · no Mastery XP
-                  </span>
-                )}
-                {hud.moveNext && move && (
-                  <span className="bonus-tag is-move">✦ {move.name}: {hud.moveNext}</span>
-                )}
-              </>
+            {homeActive ? (
+              <span className="bonus-tag is-on">Home Turf · ×{HOME_POWER} power, +{HOME_SEEDS} per seed</span>
             ) : (
-              <span className="bonus-tag">
-                Starter pal · base rules. Pick a card you own for its Signature Move, strain twist and Mastery.
+              <span className="bonus-tag">Home Turf bonus at {sel.hangout}</span>
+            )}
+            {sel.holo && <span className="bonus-tag is-holo">★ Holo · half rest time</span>}
+            {ownedSel.gold && <span className="bonus-tag is-gold">★ Gold sticker · +{GOLD_SEEDS} per seed</span>}
+            {spotlightActive && <span className="bonus-tag is-spot">★ Spotlight · 2× score today</span>}
+            {ownedSel.mastery.level > 1 && (
+              <span className="bonus-tag is-mastery">
+                ★ Mastery Lv {ownedSel.mastery.level} · +{bonusPctForLevel(ownedSel.mastery.level)}% score
               </span>
+            )}
+            {activeCooldown && (
+              <span className="bonus-tag is-rest">
+                Resting · back in {restLabel(activeCooldown.remainingMs)} · no Mastery XP
+              </span>
+            )}
+            {hud.moveNext && move && (
+              <span className="bonus-tag is-move">✦ {move.name}: {hud.moveNext}</span>
             )}
           </div>
         )}
@@ -1873,7 +1833,7 @@ export default function StickerFlick({
         <span className="label">Your cards{owned.length ? ` · ${owned.length}` : ''}</span>
         {!owned.length && (
           <span className="pick-row-note">
-            No cards in your box yet. Adopt a pal to fill it, or use a starter pal below for base play.
+            No cards in your box yet. Adopt a pal to fill it.
           </span>
         )}
       </div>
@@ -1889,7 +1849,7 @@ export default function StickerFlick({
                 className={`card-pick ${isCard && sel.id === id ? 'is-active' : ''} ${gold ? 'is-gold' : ''} ${resting ? 'is-resting' : ''}`}
                 aria-pressed={isCard && sel.id === id}
                 title={`#${pad(id)} ${token.pal} · ${token.strain} · ${token.hangout}${token.holo ? ' · Holo' : ''}${gold ? ' · Gold sticker' : ''} · ${resting ? `Resting ${restLabel(cooldown.remainingMs)}` : `Mastery Lv ${cardMastery.level}`}`}
-                onClick={() => setPick({ kind: 'card', id })}
+                onClick={() => setPickId(id)}
               >
                 <img src={token.thumb || `/thumbs/${pad(id)}.jpg`} alt="" width="52" height="52" loading="lazy" draggable="false" />
                 <span className="card-pick-id">#{pad(id)}</span>
@@ -1915,53 +1875,23 @@ export default function StickerFlick({
         </div>
       )}
 
-      <div className="pick-row-head">
-        <span className="label">Starter pals · free play</span>
-      </div>
-      <div className="pal-picker" role="group" aria-label="Pick a starter pal for the stage">
-        {starters.map((p) => {
-          const until = Number(localRest?.[`starter-${p.slug}`]) || 0;
-          const resting = until > clock;
-          return (
-            <button
-              key={p.slug}
-              type="button"
-              disabled={resting}
-              className={`pal-pick ${!isCard && starter && p.slug === starter.slug ? 'is-active' : ''} ${resting ? 'is-resting' : ''}`}
-              aria-pressed={Boolean(!isCard && starter && p.slug === starter.slug)}
-              title={`${p.name}: Zoomies ${p.zoomies}, Munchies ${p.munchies}${resting ? ` · Resting ${restLabel(until - clock)}` : ''}`}
-              onClick={() => setPick({ kind: 'starter', slug: p.slug })}
-            >
-              <img src={`/game/pals/${p.slug}.png`} alt="" width="46" height="46" draggable="false" />
-              <span>{resting ? `${p.name} · ${restLabel(until - clock)}` : p.name}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      <div
-        className={[
-          'signature-bar',
-          isCard && move ? 'is-card' : '',
-          hud.moveNext ? 'is-active' : '',
-          hud.moveUsed && !hud.moveNext ? 'is-used' : '',
-        ].filter(Boolean).join(' ')}
-      >
-        <span className="signature-icon" aria-hidden="true">✦</span>
-        <div className="signature-copy">
-          <span className="label">Signature move{isCard && move ? ` · ${move.name}` : ''}</span>
-          {isCard && move ? (
+      {sel && move && (
+        <div
+          className={[
+            'signature-bar',
+            'is-card',
+            hud.moveNext ? 'is-active' : '',
+            hud.moveUsed && !hud.moveNext ? 'is-used' : '',
+          ].filter(Boolean).join(' ')}
+        >
+          <span className="signature-icon" aria-hidden="true">✦</span>
+          <div className="signature-copy">
+            <span className="label">Signature move · {move.name}</span>
             <span className="signature-text">
               <strong>{move.name}:</strong> {move.blurb} once per stage.
               {hud.moveNext ? <em> Active: {hud.moveNext}.</em> : hud.moveUsed ? <em> Used this stage.</em> : null}
             </span>
-          ) : (
-            <span className="signature-text">
-              Pick a card you own to unlock its signature move. Starter pals play by base rules.
-            </span>
-          )}
-        </div>
-        {isCard && move && (
+          </div>
           <button
             type="button"
             className="btn btn-pink btn-sm signature-btn"
@@ -1970,8 +1900,8 @@ export default function StickerFlick({
           >
             {hud.moveUsed ? (hud.moveNext ? 'Move active' : 'Move used') : `Use ${move.name}`}
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       <div className="stage-chips" aria-label={`Stage ${hole + 1} of ${HOLES.length}: ${stage.name}`}>
         <span className="stage-chip is-on">Stage {hole + 1}/{HOLES.length} · {stage.place}</span>
@@ -2030,22 +1960,39 @@ export default function StickerFlick({
           </div>
         )}
 
-        {ready && restingNow && (hud.status === 'idle' || hud.status === 'rest') && (
+        {ready && !failed && !sel && (
+          <div className="game-overlay">
+            <div className="game-panel game-panel-fail">
+              <span className="game-tag">Sticker Flick</span>
+              <strong className="game-title">No card in your box.</strong>
+              <p className="game-tip">
+                Adopt a Toke Pal first. Then pick your card here and flick it through all {HOLES.length} stages.
+              </p>
+              {onAdopt && (
+                <button type="button" className="btn btn-lime btn-sm game-btn" onClick={onAdopt}>
+                  Adopt a pal
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {ready && sel && restingNow && (hud.status === 'idle' || hud.status === 'rest') && (
           <div className="game-overlay">
             <div className="game-panel game-panel-fail">
               <span className="game-tag">{selName} · resting</span>
-              <strong className="game-title">{isCard ? 'Card resting' : 'Pal resting'}</strong>
+              <strong className="game-title">Card resting</strong>
               <p className="game-tip" aria-live="polite">
                 {activeCooldown.reason === 'run'
                   ? `${selName} finished a run and rests for ${restLabel(activeCooldown.remainingMs)} before you can try again.`
                   : `${selName} gained ${activeCooldown.levelsPerCooldown} levels and rests for ${restLabel(activeCooldown.remainingMs)}.`}
-                {' '}It cannot earn Mastery XP until the rest ends. Pick another card or starter pal above.
+                {' '}It cannot earn Mastery XP until the rest ends. Pick another card above or wait for the rest to end.
               </p>
             </div>
           </div>
         )}
 
-        {ready && hud.status === 'idle' && !restingNow && (
+        {ready && sel && hud.status === 'idle' && !restingNow && (
           <div className="game-overlay">
             <div className="game-panel">
               <span className="game-tag">{selName} · {stage.place} · stage 1/{HOLES.length}</span>
@@ -2082,7 +2029,7 @@ export default function StickerFlick({
               {restingNow && !lastHole && (
                 <p className="game-tip game-rest-note" aria-live="polite">
                   {selName} is resting for {restLabel(activeCooldown.remainingMs)}. Pick another card
-                  above or a starter pal to start a new run.
+                  above, or wait for the rest to end, to start a new run.
                 </p>
               )}
               {(!restingNow || lastHole) && (
@@ -2119,7 +2066,7 @@ export default function StickerFlick({
               <p className="game-tip" aria-live="polite">
                 You reached stage {hole + 1} of {HOLES.length} with {hud.score} points. The run is
                 over. {selName} rests for {restLabel(lostRestMs)} before you can try again. Pick
-                another card above or a starter pal to start a new run.
+                another card above, or wait for the rest to end, to start a new run.
               </p>
               {!restingNow && (
                 <button type="button" className="btn btn-pink btn-sm game-btn" onClick={onButton}>
@@ -2147,7 +2094,7 @@ export default function StickerFlick({
               {restingNow ? (
                 <p className="game-tip game-rest-note" aria-live="polite">
                   {selName} is resting for {restLabel(activeCooldown.remainingMs)}. Pick another card
-                  above or a starter pal to start a new run.
+                  above, or wait for the rest to end, to start a new run.
                 </p>
               ) : (
                 <button type="button" className="btn btn-pink btn-sm game-btn" onClick={onButton}>
