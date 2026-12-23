@@ -74,7 +74,7 @@ function requestBaseUrl(req, config, suppliedBase) {
   return normalized;
 }
 
-export function createApp({ config, collection, minter, algod, seeds, battles }) {
+export function createApp({ config, collection, minter, algod, seeds, battles, store }) {
   const app = express();
   // Remember the public origin that the browser reports when PUBLIC_BASE_URL
   // is not set. The reverse proxy may rewrite Host to an internal address.
@@ -91,13 +91,14 @@ export function createApp({ config, collection, minter, algod, seeds, battles })
   });
 
   // ----- public API -----
-  app.get('/api/config', (req, res) => {
+  app.get('/api/config', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!config.publicBaseUrl) {
       const hinted = normalizeOrigin(String(req.query.base || ''));
       if (hinted) learnedBaseUrl = hinted;
     }
-    const sale = minter.saleInfo();
+    // Read the latest online ledger so newly minted pals show up at once.
+    const sale = store ? await store.withLock(() => minter.saleInfo()) : minter.saleInfo();
     res.json({
       network: {
         key: config.network.key,
@@ -415,7 +416,7 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     network: config.network,
     seeds,
   });
-  const app = createApp({ config, collection, minter, algod, seeds, battles });
+  const app = createApp({ config, collection, minter, algod, seeds, battles, store });
   return { config, collection, algod, store, minter, seeds, battles, app, treasury };
 }
 

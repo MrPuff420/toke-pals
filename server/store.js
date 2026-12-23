@@ -96,6 +96,13 @@ export async function createStore(file, { remote = null } = {}) {
 
   let tail = Promise.resolve();
 
+  /** Reload the ledger from the online store so changes from other tools are seen. */
+  async function refresh() {
+    if (!remote) return;
+    const fresh = await remote.load();
+    state = fresh || EMPTY_STATE();
+  }
+
   function persistFile() {
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
@@ -123,7 +130,14 @@ export async function createStore(file, { remote = null } = {}) {
   }
 
   function withLock(task) {
-    const run = tail.then(task, task);
+    // Online ledgers are shared with operator tools such as mint_all.js, so
+    // read the latest copy before each locked task. This stops a running
+    // server from saving an old copy over newly minted pals.
+    const guarded = async () => {
+      await refresh();
+      return task();
+    };
+    const run = tail.then(guarded, guarded);
     tail = run.then(
       () => undefined,
       () => undefined
@@ -138,6 +152,7 @@ export async function createStore(file, { remote = null } = {}) {
       return state;
     },
     withLock,
+    refresh,
     save: persist,
   };
 }

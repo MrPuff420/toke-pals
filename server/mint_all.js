@@ -83,17 +83,19 @@ export async function mintCollection({
       if (pending.assetIndex === undefined || pending.assetIndex === null) {
         throw new Error(`Transaction ${item.txnId} confirmed but returned no asset id. Run again to resume.`);
       }
-      store.state.assets[String(item.id)] = {
-        token: item.id,
-        assetId: String(pending.assetIndex),
-        txId: item.txnId,
-        confirmedRound: pending.confirmedRound === undefined ? null : pending.confirmedRound.toString(),
-        metadataStandard: 'arc69',
-        assetUrl: item.arc69.url,
-        metadataBase: baseUrl,
-        mintedAt: new Date().toISOString(),
-      };
-      await store.save();
+      await store.withLock(async () => {
+        store.state.assets[String(item.id)] = {
+          token: item.id,
+          assetId: String(pending.assetIndex),
+          txId: item.txnId,
+          confirmedRound: pending.confirmedRound === undefined ? null : pending.confirmedRound.toString(),
+          metadataStandard: 'arc69',
+          assetUrl: item.arc69.url,
+          metadataBase: baseUrl,
+          mintedAt: new Date().toISOString(),
+        };
+        await store.save();
+      });
       minted += 1;
       log(`Toke Pal #${String(item.id).padStart(3, '0')} -> ASA ${pending.assetIndex}`);
     }

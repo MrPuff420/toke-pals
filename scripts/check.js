@@ -1205,7 +1205,27 @@ try {
   assert.ok(redisCalls >= callsBefore + 3, 'a failed online save is retried');
   const lastSaved = JSON.parse(fakeRedis.get('toke-pals:ledger'));
   assert.equal(lastSaved.mints.demo.length, 1, 'final state reached the online store');
-  pass('online ledger (Upstash REST) stores the mint registry and sales, retries failed saves, survives a restart');
+  // An operator tool (mint_all.js) adds a pal to the online ledger; the
+  // running server sees it on its next locked call and does not overwrite it.
+  const externalLedger = JSON.parse(fakeRedis.get('toke-pals:ledger'));
+  externalLedger.assets['44'] = {
+    token: 44,
+    assetId: '987654324',
+    txId: 'external-mint-44',
+    confirmedRound: '1',
+    metadataBase: PUBLIC,
+    mintedAt: new Date().toISOString(),
+  };
+  fakeRedis.set('toke-pals:ledger', JSON.stringify(externalLedger));
+  const seenAssets = await restartedStore.withLock(() => Object.keys(restartedStore.state.assets));
+  assert.ok(seenAssets.includes('44'), 'server refreshes the online ledger before a locked task');
+  await restartedStore.withLock(async () => {
+    restartedStore.state.assets['45'] = { token: 45, assetId: '987654325', txId: 'server-mint-45', confirmedRound: '1', metadataBase: PUBLIC, mintedAt: new Date().toISOString() };
+    await restartedStore.save();
+  });
+  const merged = JSON.parse(fakeRedis.get('toke-pals:ledger'));
+  assert.ok(merged.assets['44'] && merged.assets['45'], 'server save keeps pals minted by another tool');
+  pass('online ledger (Upstash REST) stores the mint registry and sales, retries failed saves, survives a restart, and picks up external mints');
 
   // 11. metadata URL length guard
   let threw = false;

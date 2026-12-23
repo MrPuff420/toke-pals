@@ -108,8 +108,10 @@ for (const target of targets) {
   if (!info.exists) {
     console.log(`- ${label}: already gone from the chain.`);
     if (tokenId && registry && String(registry.assetId) === String(assetId)) {
-      delete store.state.assets[String(tokenId)];
-      await store.save();
+      await store.withLock(async () => {
+        if (store.state.assets[String(tokenId)]?.assetId === assetId) delete store.state.assets[String(tokenId)];
+        await store.save();
+      });
       console.log(`  Removed pal #${String(tokenId).padStart(3, '0')} from the ledger. Run mint_all.js to mint it again.`);
     }
     continue;
@@ -164,8 +166,10 @@ for (const target of targets) {
 
   console.log(`  Destroyed in round ${confirmedRound}. Transaction id: ${built.txnId}`);
   if (tokenId && registry && String(registry.assetId) === String(assetId)) {
-    delete store.state.assets[String(tokenId)];
-    await store.save();
+    await store.withLock(async () => {
+      if (store.state.assets[String(tokenId)]?.assetId === assetId) delete store.state.assets[String(tokenId)];
+      await store.save();
+    });
     console.log(`  Removed pal #${String(tokenId).padStart(3, '0')} from the ledger. Run mint_all.js to mint it again.`);
   }
 }
