@@ -57,6 +57,25 @@
       text-transform: uppercase;
     }
 
+    .play-link {
+      display: inline-block;
+      margin-top: 18px;
+      padding: 12px 18px;
+      border: 3px solid var(--ink);
+      border-radius: 14px;
+      background: var(--lime);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.9rem;
+      font-weight: 500;
+      text-decoration: none;
+      box-shadow: 0 5px 0 var(--ink);
+    }
+
+    .play-link:hover { background: var(--yellow); }
+    .play-link:active { transform: translateY(2px); box-shadow: 0 3px 0 var(--ink); }
+    .play-link:focus-visible { outline: 3px solid var(--cyan); outline-offset: 2px; }
+
     h1 {
       margin: 0;
       color: var(--yellow);
@@ -273,6 +292,7 @@
     <div class="wrap">
       <p class="kicker">420 one-of-one pals on Algorand TestNet</p>
       <h1>Toke Pals</h1>
+      <a class="play-link" href="https://toke-pals.onrender.com">Play Sticker Flick and Battle →</a>
     </div>
   </header>
 
@@ -300,7 +320,7 @@
     </section>
   </main>
 
-  <footer class="wrap foot">Toke Pals · Algorand TestNet</footer>
+  <footer class="wrap foot">Toke Pals · Algorand TestNet · <a href="https://toke-pals.onrender.com" style="color: var(--lime);">Play the game</a></footer>
 
   <script>
     (() => {
