@@ -2409,6 +2409,30 @@ button {
   .hub .hub-subpanel > .how { padding: 22px 0 12px; }
   .hub .hub-subpanel > .powers { padding: 22px 0 36px; }
 }
+@media (max-width: 640px) {
+  .hub { padding: 10px 16px 0; }
+  .hub-head { display: none; }
+  .hub-tabs {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    padding: 5px;
+    border-radius: 16px;
+  }
+  .hub-tab {
+    align-items: center;
+    padding: 9px 4px 8px;
+    border-radius: 10px;
+    text-align: center;
+  }
+  .hub-tab.is-active { box-shadow: 0 3px 0 var(--pink); transform: none; }
+  .hub-tab-top { justify-content: center; }
+  .hub-tab-label { font-size: 0.58rem; letter-spacing: 0; }
+  .hub-tab-badge, .hub-tab-hint { display: none; }
+  .sub-tabs { display: flex; width: 100%; margin-top: 12px; }
+  .sub-tab { flex: 1 1 0; min-width: 0; justify-content: center; padding: 8px 6px; }
+  .hub .hub-panel > .hero { padding: 14px 0 20px; }
+  .hub .hub-panel > .marquee { margin-top: 18px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .hub-panel:not([hidden]) { animation: none; }
 }
