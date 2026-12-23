@@ -356,6 +356,37 @@ export function verifySignedTxn(signedBase64, { txnId, address }) {
   return Buffer.from(algosdk.encodeMsgpack(decoded));
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Wait for a sent transaction to confirm by polling its status. Unlike
+ * algosdk.waitForConfirmation, this never calls statusAfterBlock: some public
+ * nodes (for example dRPC) reject the next round with "Unknown block" before
+ * that round exists, which made a sent purchase look unconfirmed.
+ */
+export async function waitForTxConfirmation(algod, txId, waitRounds = 8, { intervalMs = 1000 } = {}) {
+  const polls = Math.max(1, Number(waitRounds) || 8) * 4;
+  for (let i = 0; i < polls; i += 1) {
+    try {
+      const pending = await algod.pendingTransactionInformation(txId).do();
+      if (pending && pending.confirmedRound) return pending;
+      if (pending && pending.poolError) {
+        throw new AppError(
+          502,
+          `Algorand rejected the transaction: ${String(pending.poolError).slice(0, 200)}`,
+          'TXN_REJECTED',
+          { release: true }
+        );
+      }
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      // The node may not know the transaction yet, or the lookup failed. Keep waiting.
+    }
+    if (i < polls - 1) await sleep(intervalMs);
+  }
+  throw new Error(`Transaction not confirmed after ${waitRounds} rounds`);
+}
+
 /**
  * Submit a signed transaction group and wait for it to confirm. An atomic
  * group confirms as a whole or not at all.
@@ -371,17 +402,9 @@ export async function submitGroupAndConfirm(algod, blobs, waitTxId, waitRounds =
 
   let pending;
   try {
-    pending = await algosdk.waitForConfirmation(algod, waitTxId, waitRounds);
+    pending = await waitForTxConfirmation(algod, waitTxId, waitRounds);
   } catch (err) {
-    if (/Transaction Rejected:/i.test(String(err?.message || ''))) {
-      const reason = String(err.message).replace(/^Transaction Rejected:\s*/i, '');
-      throw new AppError(
-        502,
-        `Algorand rejected the transaction: ${reason.slice(0, 200)}`,
-        'TXN_REJECTED',
-        { release: true }
-      );
-    }
+    if (err instanceof AppError && err.code === 'TXN_REJECTED') throw err;
     throw new AppError(
       504,
       `Transaction ${waitTxId} was sent, but it is not confirmed yet. Check the explorer before you try again.`,

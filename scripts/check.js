@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import algosdk from 'algosdk';
 import { buildRuntime } from '../server/index.js';
-import { buildArc69UpdateTxn, buildAssetDestroyTxn, createAlgod, verifySignedTxn } from '../server/algorand.js';
+import { buildArc69UpdateTxn, buildAssetDestroyTxn, createAlgod, submitGroupAndConfirm, verifySignedTxn } from '../server/algorand.js';
 import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
@@ -1815,11 +1815,26 @@ try {
     const paramsTwo = await failoverAlgod.getTransactionParams().do();
     assert.equal(Number(paramsTwo.firstValid), 100);
     assert.equal(quotaHits, 1, 'a quota-limited node is skipped during its cooldown');
+    // dRPC rejects wait-for-block-after for the next round with "Unknown block".
+    // Confirmation must not depend on that call.
+    const confirmingAlgod = {
+      sendRawTransaction: () => ({ do: async () => ({}) }),
+      pendingTransactionInformation: () => ({ do: async () => ({ confirmedRound: 102n, poolError: '' }) }),
+      statusAfterBlock: () => ({
+        do: async () => {
+          const err = new Error('Unknown block');
+          err.status = 400;
+          throw err;
+        },
+      }),
+    };
+    const confirmed = await submitGroupAndConfirm(confirmingAlgod, [new Uint8Array([1, 2, 3])], 'TESTTXID', 1);
+    assert.equal(confirmed.confirmedRound, '102', 'confirmation polls the transaction and never calls statusAfterBlock');
   } finally {
     await new Promise((resolve) => quotaNode.close(resolve));
     await new Promise((resolve) => backupNode.close(resolve));
   }
-  pass('algod failover: a quota-limited node is skipped for the backup');
+  pass('algod failover: a quota-limited node is skipped and confirmation does not need statusAfterBlock');
 
   console.log(`\n${results.length} checks passed.`);
 } finally {

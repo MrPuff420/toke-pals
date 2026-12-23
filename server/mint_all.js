@@ -1,5 +1,5 @@
 import algosdk from 'algosdk';
-import { buildAssetCreateTxn } from './algorand.js';
+import { buildAssetCreateTxn, waitForTxConfirmation } from './algorand.js';
 
 // Algorand allows at most 16 transactions in one atomic group.
 export const MAX_GROUP = 16;
@@ -74,7 +74,7 @@ export async function mintCollection({
     for (const item of items) {
       let pending;
       try {
-        pending = await algosdk.waitForConfirmation(algod, item.txnId, waitRounds);
+        pending = await waitForTxConfirmation(algod, item.txnId, waitRounds);
       } catch (err) {
         throw new Error(
           `Mint transaction ${item.txnId} for Toke Pal #${item.id} was sent but not confirmed: ${err?.message || err}. Run again to resume.`
