@@ -26,9 +26,27 @@ export const NETWORKS = {
   },
 };
 
+/**
+ * Trim an env value and tolerate a pasted `KEY="value"` line: drop a leading
+ * key name and matching outer quotes. Real values are left unchanged.
+ */
+function cleanEnvValue(value) {
+  if (value === undefined || value === null) return '';
+  let text = String(value).trim();
+  const prefixed = /^[A-Z][A-Z0-9_]*\s*=\s*([\s\S]*)$/.exec(text);
+  if (prefixed) text = prefixed[1].trim();
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  return text;
+}
+
 function cleanUrl(value) {
   if (!value) return '';
-  return String(value).trim().replace(/\/+$/, '');
+  return cleanEnvValue(value).replace(/\/+$/, '');
 }
 
 /** Price of one pal in microAlgos. Default is 5 ALGO. */
@@ -103,7 +121,7 @@ export function loadConfig(env = process.env) {
     seedRatePerMinute: parsePositiveInt(env.SEED_RATE_PER_MINUTE, 15, 'SEED_RATE_PER_MINUTE'),
     upstash: {
       url: cleanUrl(env.UPSTASH_REDIS_REST_URL),
-      token: String(env.UPSTASH_REDIS_REST_TOKEN || '').trim(),
+      token: cleanEnvValue(env.UPSTASH_REDIS_REST_TOKEN),
       key: String(env.LEDGER_KEY || 'toke-pals:ledger').trim() || 'toke-pals:ledger',
     },
     dataFile,
