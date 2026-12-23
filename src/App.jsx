@@ -16,22 +16,56 @@ import {
 import './styles.css';
 
 const PAGE_SIZE = 24;
-const HUB_TABS = [
-  { key: 'game', label: 'Game', hint: 'Sticker Flick · play your cards' },
-  { key: 'battle', label: 'Battle', hint: 'AI battles · win HSED' },
-  { key: 'book', label: 'Book', hint: 'Sticker Book · 420 slots' },
-  { key: 'paldex', label: 'Pal-dex', hint: 'Meet all 420 pals' },
-  { key: 'powers', label: 'Perks', hint: 'What your NFT does' },
+const TOP_TABS = [
+  { key: 'adopt', label: 'Adopt', hint: 'Get a pal · play the pod' },
+  { key: 'play', label: 'Play', hint: 'Sticker Flick · AI Battle' },
+  { key: 'collect', label: 'Collect', hint: 'Sticker Book · Pal-dex' },
+  { key: 'info', label: 'Info', hint: 'Facts · Rules · Perks' },
 ];
-const HUB_KEYS = HUB_TABS.map((item) => item.key);
+const SUB_TABS = {
+  play: [
+    { key: 'game', label: 'Game' },
+    { key: 'battle', label: 'Battle' },
+  ],
+  collect: [
+    { key: 'book', label: 'Book' },
+    { key: 'paldex', label: 'Pal-dex' },
+  ],
+  info: [
+    { key: 'facts', label: 'Facts' },
+    { key: 'how', label: 'Rules' },
+    { key: 'powers', label: 'Perks' },
+  ],
+};
+const TOP_KEYS = TOP_TABS.map((item) => item.key);
+const DEFAULT_SUB = { play: 'game', collect: 'book', info: 'facts' };
+const HASH_ROUTES = {
+  adopt: { tab: 'adopt', sub: null },
+  mint: { tab: 'adopt', sub: null },
+  play: { tab: 'play', sub: null },
+  collect: { tab: 'collect', sub: null },
+  info: { tab: 'info', sub: null },
+  game: { tab: 'play', sub: 'game' },
+  battle: { tab: 'play', sub: 'battle' },
+  book: { tab: 'collect', sub: 'book' },
+  paldex: { tab: 'collect', sub: 'paldex' },
+  facts: { tab: 'info', sub: 'facts' },
+  how: { tab: 'info', sub: 'how' },
+  powers: { tab: 'info', sub: 'powers' },
+};
 
-function tabFromHash() {
+function routeFromHash() {
   try {
     const key = window.location.hash.replace(/^#/, '');
-    return HUB_KEYS.includes(key) ? key : 'game';
+    return HASH_ROUTES[key] || { tab: 'adopt', sub: null };
   } catch {
-    return 'game';
+    return { tab: 'adopt', sub: null };
   }
+}
+
+function initialSubTabs() {
+  const route = routeFromHash();
+  return { ...DEFAULT_SUB, ...(route.sub ? { [route.tab]: route.sub } : {}) };
 }
 
 const pad = (n) => String(n).padStart(3, '0');
@@ -300,6 +334,34 @@ function Spinner() {
   return <span className="spinner" aria-hidden="true" />;
 }
 
+function SubTabs({ parentKey, label, tabs, active, badges, onSelect, onKeyDown }) {
+  return (
+    <div className="sub-tabs" role="tablist" aria-label={`${label} sections`}>
+      {tabs.map((item, index) => {
+        const selected = active === item.key;
+        const badge = badges(item.key);
+        return (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            id={`subtab-${item.key}`}
+            aria-selected={selected}
+            aria-controls={`panel-${item.key}`}
+            tabIndex={selected ? 0 : -1}
+            className={`sub-tab ${selected ? 'is-active' : ''}`}
+            onClick={() => onSelect(item.key)}
+            onKeyDown={(event) => onKeyDown(event, index, parentKey)}
+          >
+            <span>{item.label}</span>
+            {badge !== null && badge !== undefined && <span className="tab-count">{badge}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function Header({ config, mode, address, connecting, balance, seedTotal, tab, onSelectTab, onConnect, onDisconnect }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -353,28 +415,20 @@ function Header({ config, mode, address, connecting, balance, seedTotal, tab, on
         </a>
 
         <nav className="nav" aria-label="Main navigation">
-          <a href="#mint">Play</a>
-          {[
-            ['game', 'Game'],
-            ['battle', 'Battle'],
-            ['book', 'Book'],
-            ['paldex', 'Pal-dex'],
-            ['powers', 'Perks'],
-          ].map(([key, label]) => (
+          {TOP_TABS.map((item) => (
             <a
-              key={key}
-              href={`#${key}`}
-              className={tab === key ? 'is-current' : ''}
-              aria-current={tab === key ? 'true' : undefined}
+              key={item.key}
+              href={`#${item.key}`}
+              className={tab === item.key ? 'is-current' : ''}
+              aria-current={tab === item.key ? 'true' : undefined}
               onClick={(event) => {
                 event.preventDefault();
-                onSelectTab?.(key);
+                onSelectTab?.(item.key);
               }}
             >
-              {label}
+              {item.label}
             </a>
           ))}
-          <a href="#how">Rules</a>
         </nav>
 
         <div className="top-actions">
@@ -855,7 +909,7 @@ function FactsStrip({ config }) {
   const baseCost = sale.basePriceMicroAlgos / 1_000_000;
   const stepCost = sale.stepPriceMicroAlgos / 1_000_000;
   return (
-    <section className="strip" aria-label="Collection facts">
+    <section id="facts" className="strip" aria-label="Collection facts">
       <div className="strip-grid">
         <div className="fact fact-a">
           <span className="fact-num">420</span>
@@ -993,8 +1047,8 @@ function PalDex({
   onHoloToggle,
   onResetFilters,
   onRandom,
-  visibleCount,
-  onShowMore,
+  page,
+  onPageChange,
   onSelect,
 }) {
   const minted = state?.minted ?? 0;
@@ -1029,8 +1083,10 @@ function PalDex({
     if (hangoutFilter === 'all') return inStatus;
     return inStatus.filter((token) => token.hangoutSlug === hangoutFilter);
   }, [inStatus, hangoutFilter]);
-  const visible = filtered.slice(0, visibleCount);
-  const hidden = filtered.length - visible.length;
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(Math.max(1, page), pageCount);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const visible = filtered.slice(pageStart, pageStart + PAGE_SIZE);
   const holoCount = useMemo(() => tokens.filter((token) => token.holo).length, [tokens]);
 
   return (
@@ -1149,16 +1205,42 @@ function PalDex({
         </div>
       )}
 
-      {hidden > 0 && (
-        <div className="dex-more">
-          <button type="button" className="btn btn-ink" onClick={onShowMore}>
-            Show {Math.min(PAGE_SIZE, hidden)} more pals
+      {filtered.length > 0 && (
+        <nav className="dex-pager" aria-label="Pal-dex pages">
+          <button
+            type="button"
+            className="btn btn-ink btn-sm"
+            onClick={() => onPageChange(currentPage - 1)}
+            disabled={currentPage <= 1}
+          >
+            ← Prev
           </button>
-          <span>Showing {visible.length} of {filtered.length}</span>
-        </div>
-      )}
-      {hidden === 0 && filtered.length > 0 && (
-        <p className="end-note">That is the whole box. All {filtered.length} shown.</p>
+          <div className="dex-pages" role="group" aria-label="Page numbers">
+            {Array.from({ length: pageCount }, (_, index) => index + 1).map((number) => (
+              <button
+                key={number}
+                type="button"
+                className={`dex-page ${number === currentPage ? 'is-active' : ''}`}
+                aria-label={`Page ${number}`}
+                aria-current={number === currentPage ? 'page' : undefined}
+                onClick={() => onPageChange(number)}
+              >
+                {number}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="btn btn-ink btn-sm"
+            onClick={() => onPageChange(currentPage + 1)}
+            disabled={currentPage >= pageCount}
+          >
+            Next →
+          </button>
+          <span className="dex-page-note">
+            Page {currentPage} of {pageCount} · Showing {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filtered.length)} of {filtered.length}
+          </span>
+        </nav>
       )}
     </section>
   );
@@ -1635,7 +1717,7 @@ export default function App() {
   const [filter, setFilter] = useState('all');
   const [hangoutFilter, setHangoutFilter] = useState('all');
   const [holoOnly, setHoloOnly] = useState(false);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [page, setPage] = useState(1);
   const [balance, setBalance] = useState({ loading: false, data: null, error: null });
   const [mastery, setMastery] = useState(readMastery);
   const [progress, setProgress] = useState({});
@@ -1645,7 +1727,8 @@ export default function App() {
   const [seedProfile, setSeedProfile] = useState({ address: null, loading: false, data: null, error: null });
   const [claim, setClaim] = useState({ step: 'idle', error: null });
   const [playRequest, setPlayRequest] = useState(null);
-  const [tab, setTab] = useState(tabFromHash);
+  const [tab, setTab] = useState(() => routeFromHash().tab);
+  const [subTabs, setSubTabs] = useState(initialSubTabs);
   const hubRef = useRef(null);
   const mintBusyRef = useRef(false);
   const seedRetryRef = useRef(null);
@@ -2133,7 +2216,7 @@ export default function App() {
       setFilter('all');
       setHangoutFilter('all');
       setHoloOnly(false);
-      setVisibleCount(PAGE_SIZE);
+      setPage(1);
       setLastMinted(null);
       setMint({ step: 'idle', error: null, prepared: null });
       setState(null);
@@ -2275,12 +2358,23 @@ export default function App() {
   }, [address, collection, config, handleConnect, loadBalance, loadConfig, loadState, mode, showToast, signGroup, state]);
 
   const selectTab = useCallback((key, options = {}) => {
-    if (!HUB_KEYS.includes(key)) return;
+    let nextTab = key;
+    let nextSub = null;
+    if (!TOP_KEYS.includes(key)) {
+      const parent = Object.keys(SUB_TABS).find((parentKey) =>
+        SUB_TABS[parentKey].some((item) => item.key === key)
+      );
+      if (!parent) return;
+      nextTab = parent;
+      nextSub = key;
+    }
     const { scroll = true, updateHash = true } = options;
-    setTab(key);
+    setTab(nextTab);
+    if (nextSub) setSubTabs((prev) => ({ ...prev, [nextTab]: nextSub }));
     if (updateHash) {
+      const hash = nextSub || nextTab;
       try {
-        window.history.replaceState(null, '', `#${key}`);
+        window.history.replaceState(null, '', `#${hash}`);
       } catch {
         /* history may be restricted */
       }
@@ -2322,16 +2416,24 @@ export default function App() {
     setPlayRequest({ id, nonce: `${Date.now()}-${Math.random()}` });
   }, [closeModal, selectTab]);
 
-  // Hash links such as /#book open that tab, including on first load.
+  // Hash links such as /#book open the matching tab, including on first load.
   useEffect(() => {
     if (booting) return undefined;
     const applyHash = () => {
-      const key = window.location.hash.replace(/^#/, '');
-      if (!HUB_KEYS.includes(key)) return;
-      setTab(key);
-      window.requestAnimationFrame(() => {
-        hubRef.current?.scrollIntoView({ block: 'start' });
-      });
+      const raw = window.location.hash.replace(/^#/, '');
+      if (raw === 'top') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (raw.startsWith('nug-')) return;
+      const route = routeFromHash();
+      setTab(route.tab);
+      if (route.sub) setSubTabs((prev) => ({ ...prev, [route.tab]: route.sub }));
+      if (HASH_ROUTES[raw]) {
+        window.requestAnimationFrame(() => {
+          hubRef.current?.scrollIntoView({ block: 'start' });
+        });
+      }
     };
     applyHash();
     window.addEventListener('hashchange', applyHash);
@@ -2394,24 +2496,31 @@ export default function App() {
 
   const handleFilter = (next) => {
     setFilter(next);
-    setVisibleCount(PAGE_SIZE);
+    setPage(1);
   };
 
   const handleHangoutFilter = (next) => {
     setHangoutFilter(next);
-    setVisibleCount(PAGE_SIZE);
+    setPage(1);
   };
 
   const toggleHolo = () => {
     setHoloOnly((value) => !value);
-    setVisibleCount(PAGE_SIZE);
+    setPage(1);
   };
 
   const resetFilters = () => {
     setFilter('all');
     setHangoutFilter('all');
     setHoloOnly(false);
-    setVisibleCount(PAGE_SIZE);
+    setPage(1);
+  };
+
+  const handlePageChange = (next) => {
+    setPage(Math.max(1, Math.floor(Number(next) || 1)));
+    window.requestAnimationFrame(() => {
+      document.getElementById('paldex')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   };
 
   const openRandom = () => {
@@ -2419,24 +2528,48 @@ export default function App() {
   };
 
   const tabBadge = (key) => {
+    if (key === 'adopt') return `${saleInfoForConfig(config).priceAlgo} ALGO`;
+    if (key === 'play') return `${ownedIds.length} card${ownedIds.length === 1 ? '' : 's'}`;
+    if (key === 'collect') return tokens.length || 420;
+    return null;
+  };
+
+  const subTabBadge = (key) => {
     if (key === 'game') return HOLES.length;
     if (key === 'battle') return 'AI';
     if (key === 'book') return ownedIds.length;
     if (key === 'paldex') return tokens.length || 420;
-    return CARD_POWERS.length;
+    if (key === 'powers') return CARD_POWERS.length;
+    return null;
   };
 
-  const onTabKeyDown = (event, index) => {
+  const onHubTabKeyDown = (event, index) => {
     let nextIndex = null;
-    if (event.key === 'ArrowRight') nextIndex = (index + 1) % HUB_TABS.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + HUB_TABS.length) % HUB_TABS.length;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % TOP_TABS.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + TOP_TABS.length) % TOP_TABS.length;
     else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = HUB_TABS.length - 1;
+    else if (event.key === 'End') nextIndex = TOP_TABS.length - 1;
     if (nextIndex === null) return;
     event.preventDefault();
-    const key = HUB_TABS[nextIndex].key;
+    const key = TOP_TABS[nextIndex].key;
     selectTab(key, { scroll: false });
     window.requestAnimationFrame(() => document.getElementById(`tab-${key}`)?.focus());
+  };
+
+  const onSubTabKeyDown = (event, index, parentKey) => {
+    const list = SUB_TABS[parentKey] || [];
+    if (!list.length) return;
+    let nextIndex = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % list.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + list.length) % list.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = list.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const item = list[nextIndex];
+    if (!item) return;
+    selectTab(item.key, { scroll: false });
+    window.requestAnimationFrame(() => document.getElementById(`subtab-${item.key}`)?.focus());
   };
 
   if (booting) {
@@ -2479,77 +2612,15 @@ export default function App() {
       )}
 
       <main id="top">
-        <section className="hero">
-          <div className="hero-inner">
-            <div className="hero-copy">
-              <p className="hero-eyebrow"><span aria-hidden="true">★</span> 420 one-of-one Toke Pals · Algorand</p>
-              <h1>
-                Adopt a Toke Pal.
-                <span className="hl">Tiny stoner. Big mood.</span>
-              </h1>
-              <p className="hero-lead">
-                Ten hand-drawn pals, seven strain colours and six hangouts. Every pal is a playable
-                card in Sticker Flick with its own stats, a Signature Move and a Mastery track. No
-                batch button and no quantity picker: each mint draws one random pal for your wallet.
-              </p>
-              <p className="hero-hint">
-                <span aria-hidden="true">▶</span> The pod shows today&apos;s pal. Press adopt to draw a random
-                pal from the box, or poke it, treat it, pet it.
-              </p>
-            </div>
-
-            {featured && (
-              <PalPod
-                config={config}
-                mode={mode}
-                state={state}
-                token={featured}
-                mint={mint}
-                lastMinted={lastMinted}
-                address={address}
-                connecting={connecting}
-                balance={balance}
-                balanceLoading={balance.loading}
-                insufficient={insufficient}
-                checkingWallet={checkingWallet}
-                urlTooLong={urlTooLong}
-                assetUrlBytes={assetUrlBytes}
-                maxUrlBytes={maxUrlBytes}
-                onMint={handleMint}
-                onConnect={handleConnect}
-                onRefreshBalance={loadBalance}
-                onTryDemo={() => switchMode('demo')}
-              />
-            )}
-          </div>
-        </section>
-
-        <SeedProfile
-          config={config}
-          address={address}
-          connecting={connecting}
-          profile={seedProfile}
-          claim={claim}
-          pending={pendingSeeds}
-          onConnect={handleConnect}
-          onClaim={handleClaimSeeds}
-        />
-
-        <Marquee
-          items={['420 POCKET PALS', '10 PALS', '7 STRAINS', '6 HANGOUTS', '1 IN 5 HOLO', 'ONE MINT AT A TIME', 'ON ALGORAND']}
-        />
-
-        <FactsStrip config={config} />
-        <HowItWorks config={config} />
-
-        <section id="hub" className="hub" ref={hubRef} aria-label="Play, collect and browse">
+        <section id="hub" className="hub" ref={hubRef} aria-label="Adopt, play, collect and learn">
           <div className="hub-head">
-            <span className="kicker">Play, collect and browse</span>
-            <span className="hub-head-note">Switch tabs any time. The game keeps your place.</span>
+            <span className="kicker">Adopt · Play · Collect · Info</span>
+            <span className="hub-head-note">Switch tabs any time. Your game stays where you left it.</span>
           </div>
-          <div className="hub-tabs" role="tablist" aria-label="Features">
-            {HUB_TABS.map((item, index) => {
+          <div className="hub-tabs" role="tablist" aria-label="Main sections">
+            {TOP_TABS.map((item, index) => {
               const selected = tab === item.key;
+              const badge = tabBadge(item.key);
               return (
                 <button
                   key={item.key}
@@ -2561,11 +2632,11 @@ export default function App() {
                   tabIndex={selected ? 0 : -1}
                   className={`hub-tab ${selected ? 'is-active' : ''}`}
                   onClick={() => selectTab(item.key)}
-                  onKeyDown={(event) => onTabKeyDown(event, index)}
+                  onKeyDown={(event) => onHubTabKeyDown(event, index)}
                 >
                   <span className="hub-tab-top">
                     <span className="hub-tab-label">{item.label}</span>
-                    <span className="hub-tab-badge">{tabBadge(item.key)}</span>
+                    {badge !== null && <span className="hub-tab-badge">{badge}</span>}
                   </span>
                   <span className="hub-tab-hint">{item.hint}</span>
                 </button>
@@ -2574,87 +2645,226 @@ export default function App() {
           </div>
 
           <div
-            id="panel-game"
+            id="panel-adopt"
             className="hub-panel"
             role="tabpanel"
-            aria-labelledby="tab-game"
-            hidden={tab !== 'game'}
+            aria-labelledby="tab-adopt"
+            hidden={tab !== 'adopt'}
           >
-            <StickerFlick
-              tokens={tokens}
-              ownedIds={ownedIds}
-              spotlightId={spotlightId}
-              mastery={mastery}
-              progress={progress}
-              onCardXp={handleCardXp}
-              onRunLost={handleRunLost}
-              onSeedsEarned={handleSeedsEarned}
-              playRequest={playRequest}
-            />
-          </div>
-          <div
-            id="panel-battle"
-            className="hub-panel"
-            role="tabpanel"
-            aria-labelledby="tab-battle"
-            hidden={tab !== 'battle'}
-          >
-            <Battle
-              tokens={tokens}
-              ownedIds={ownedIds}
-              progress={progress}
-              mastery={mastery}
-              mode={mode}
+            <section className="hero">
+              <div className="hero-inner">
+                <div className="hero-copy">
+                  <p className="hero-eyebrow"><span aria-hidden="true">★</span> 420 one-of-one Toke Pals · Algorand</p>
+                  <h1>
+                    Adopt a Toke Pal.
+                    <span className="hl">Tiny stoner. Big mood.</span>
+                  </h1>
+                  <p className="hero-lead">
+                    Ten hand-drawn pals, seven strain colours and six hangouts. Every pal is a playable
+                    card in Sticker Flick with its own stats, a Signature Move and a Mastery track. No
+                    batch button and no quantity picker: each mint draws one random pal for your wallet.
+                  </p>
+                  <p className="hero-hint">
+                    <span aria-hidden="true">▶</span> The pod shows today&apos;s pal. Press adopt to draw a random
+                    pal from the box, or poke it, treat it, pet it.
+                  </p>
+                </div>
+
+                {featured && (
+                  <PalPod
+                    config={config}
+                    mode={mode}
+                    state={state}
+                    token={featured}
+                    mint={mint}
+                    lastMinted={lastMinted}
+                    address={address}
+                    connecting={connecting}
+                    balance={balance}
+                    balanceLoading={balance.loading}
+                    insufficient={insufficient}
+                    checkingWallet={checkingWallet}
+                    urlTooLong={urlTooLong}
+                    assetUrlBytes={assetUrlBytes}
+                    maxUrlBytes={maxUrlBytes}
+                    onMint={handleMint}
+                    onConnect={handleConnect}
+                    onRefreshBalance={loadBalance}
+                    onTryDemo={() => switchMode('demo')}
+                  />
+                )}
+              </div>
+            </section>
+
+            <SeedProfile
+              config={config}
               address={address}
               connecting={connecting}
-              config={config}
+              profile={seedProfile}
+              claim={claim}
+              pending={pendingSeeds}
               onConnect={handleConnect}
-              onProgress={applyProgressEntry}
-              onSeedsReward={handleBattleSeeds}
-              onReloadProgress={loadProgress}
+              onClaim={handleClaimSeeds}
+            />
+
+            <Marquee
+              items={['420 POCKET PALS', '10 PALS', '7 STRAINS', '6 HANGOUTS', '1 IN 5 HOLO', 'ONE MINT AT A TIME', 'ON ALGORAND']}
             />
           </div>
+
           <div
-            id="panel-book"
+            id="panel-play"
             className="hub-panel"
             role="tabpanel"
-            aria-labelledby="tab-book"
-            hidden={tab !== 'book'}
+            aria-labelledby="tab-play"
+            hidden={tab !== 'play'}
           >
-            <StickerBook tokens={tokens} ownedIds={ownedIds} mastery={mastery} onSelect={openModal} />
-          </div>
-          <div
-            id="panel-paldex"
-            className="hub-panel"
-            role="tabpanel"
-            aria-labelledby="tab-paldex"
-            hidden={tab !== 'paldex'}
-          >
-            <PalDex
-              tokens={tokens}
-              mintedMap={mintedMap}
-              state={state}
-              filter={filter}
-              hangoutFilter={hangoutFilter}
-              holoOnly={holoOnly}
-              onFilterChange={handleFilter}
-              onHangoutChange={handleHangoutFilter}
-              onHoloToggle={toggleHolo}
-              onResetFilters={resetFilters}
-              onRandom={openRandom}
-              visibleCount={visibleCount}
-              onShowMore={() => setVisibleCount((count) => count + PAGE_SIZE)}
-              onSelect={openModal}
+            <SubTabs
+              parentKey="play"
+              label="Play"
+              tabs={SUB_TABS.play}
+              active={subTabs.play}
+              badges={subTabBadge}
+              onSelect={selectTab}
+              onKeyDown={onSubTabKeyDown}
             />
+            <div
+              id="panel-game"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-game"
+              hidden={subTabs.play !== 'game'}
+            >
+              <StickerFlick
+                tokens={tokens}
+                ownedIds={ownedIds}
+                spotlightId={spotlightId}
+                mastery={mastery}
+                progress={progress}
+                onCardXp={handleCardXp}
+                onRunLost={handleRunLost}
+                onSeedsEarned={handleSeedsEarned}
+                playRequest={playRequest}
+              />
+            </div>
+            <div
+              id="panel-battle"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-battle"
+              hidden={subTabs.play !== 'battle'}
+            >
+              <Battle
+                tokens={tokens}
+                ownedIds={ownedIds}
+                progress={progress}
+                mastery={mastery}
+                mode={mode}
+                address={address}
+                connecting={connecting}
+                config={config}
+                onConnect={handleConnect}
+                onProgress={applyProgressEntry}
+                onSeedsReward={handleBattleSeeds}
+                onReloadProgress={loadProgress}
+              />
+            </div>
           </div>
+
           <div
-            id="panel-powers"
+            id="panel-collect"
             className="hub-panel"
             role="tabpanel"
-            aria-labelledby="tab-powers"
-            hidden={tab !== 'powers'}
+            aria-labelledby="tab-collect"
+            hidden={tab !== 'collect'}
           >
-            <CardPowers />
+            <SubTabs
+              parentKey="collect"
+              label="Collect"
+              tabs={SUB_TABS.collect}
+              active={subTabs.collect}
+              badges={subTabBadge}
+              onSelect={selectTab}
+              onKeyDown={onSubTabKeyDown}
+            />
+            <div
+              id="panel-book"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-book"
+              hidden={subTabs.collect !== 'book'}
+            >
+              <StickerBook tokens={tokens} ownedIds={ownedIds} mastery={mastery} onSelect={openModal} />
+            </div>
+            <div
+              id="panel-paldex"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-paldex"
+              hidden={subTabs.collect !== 'paldex'}
+            >
+              <PalDex
+                tokens={tokens}
+                mintedMap={mintedMap}
+                state={state}
+                filter={filter}
+                hangoutFilter={hangoutFilter}
+                holoOnly={holoOnly}
+                onFilterChange={handleFilter}
+                onHangoutChange={handleHangoutFilter}
+                onHoloToggle={toggleHolo}
+                onResetFilters={resetFilters}
+                onRandom={openRandom}
+                page={page}
+                onPageChange={handlePageChange}
+                onSelect={openModal}
+              />
+            </div>
+          </div>
+
+          <div
+            id="panel-info"
+            className="hub-panel"
+            role="tabpanel"
+            aria-labelledby="tab-info"
+            hidden={tab !== 'info'}
+          >
+            <SubTabs
+              parentKey="info"
+              label="Info"
+              tabs={SUB_TABS.info}
+              active={subTabs.info}
+              badges={subTabBadge}
+              onSelect={selectTab}
+              onKeyDown={onSubTabKeyDown}
+            />
+            <div
+              id="panel-facts"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-facts"
+              hidden={subTabs.info !== 'facts'}
+            >
+              <FactsStrip config={config} />
+            </div>
+            <div
+              id="panel-how"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-how"
+              hidden={subTabs.info !== 'how'}
+            >
+              <HowItWorks config={config} />
+            </div>
+            <div
+              id="panel-powers"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-powers"
+              hidden={subTabs.info !== 'powers'}
+            >
+              <CardPowers />
+            </div>
           </div>
         </section>
       </main>

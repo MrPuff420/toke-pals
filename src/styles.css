@@ -1197,14 +1197,41 @@ button {
 .pal-card.is-minted { background-color: #f1ead6; }
 .pal-card.is-minted.is-holo { background: linear-gradient(150deg, #f4eedb 0%, #ffe4f4 34%, #e2f7ff 66%, #fff3cf 100%); }
 
-.dex-more {
+.dex-pager {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 28px;
+  justify-content: center;
+  gap: 10px 14px;
+  margin-top: 30px;
+}
+.dex-pages {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.dex-page {
+  min-width: 38px;
+  padding: 8px 9px;
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--lav);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: 0.76rem;
+  cursor: pointer;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.dex-page:hover { color: var(--cream); background: #35236d; }
+.dex-page.is-active { background: var(--cream); color: var(--ink); box-shadow: 0 3px 0 var(--pink); }
+.dex-page:focus-visible { outline: 3px solid var(--cyan); outline-offset: 2px; }
+.dex-pager .btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+.dex-page-note {
+  flex-basis: 100%;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
   color: var(--muted);
 }
 
@@ -2224,8 +2251,8 @@ button {
 #mint, #hub, #game, #book, #paldex, #how, #powers { scroll-margin-top: 84px; }
 .nav a.is-current { color: var(--yellow); border-bottom-color: var(--yellow); }
 
-/* ---------- feature tabs ---------- */
-.hub { max-width: 1220px; margin: 0 auto; padding: 44px 24px 0; }
+/* ---------- section tabs ---------- */
+.hub { max-width: 1220px; margin: 0 auto; padding: 22px 24px 0; }
 .hub-head {
   display: flex;
   align-items: baseline;
@@ -2314,26 +2341,73 @@ button {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
-.hub .hub-panel > .game,
-.hub .hub-panel > .battle,
-.hub .hub-panel > .book,
-.hub .hub-panel > .paldex,
-.hub .hub-panel > .powers {
+.sub-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 18px;
+  padding: 6px;
+  border: 3px solid var(--ink);
+  border-radius: 16px;
+  background: linear-gradient(100deg, #2a1b58, #201446);
+  box-shadow: 4px 4px 0 var(--shadow);
+}
+.sub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  border: 3px solid transparent;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--lav);
+  font-family: var(--font-pixel);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.sub-tab:hover { color: var(--cream); background: rgba(255, 255, 255, 0.06); }
+.sub-tab.is-active {
+  background: var(--cream);
+  color: var(--ink);
+  border-color: var(--ink);
+  box-shadow: 0 3px 0 var(--pink);
+}
+.sub-tab:focus-visible { outline: 3px solid var(--cyan); outline-offset: 2px; }
+.hub .hub-panel > .hero { padding: 18px 0 26px; }
+.hub .hub-panel > .hero .hero-inner { padding-left: 0; padding-right: 0; }
+.hub .hub-panel > .seed-profile { max-width: none; padding: 6px 0 8px; }
+.hub .hub-panel > .marquee {
+  margin-top: 24px;
+  border: 4px solid var(--ink);
+  border-radius: 16px;
+  box-shadow: 5px 5px 0 var(--shadow);
+}
+.hub .hub-subpanel > .game,
+.hub .hub-subpanel > .battle,
+.hub .hub-subpanel > .book,
+.hub .hub-subpanel > .paldex {
   max-width: none;
   padding: 26px 0 46px;
 }
+.hub .hub-subpanel > .strip { max-width: none; padding: 26px 0 10px; }
+.hub .hub-subpanel > .how { max-width: none; padding: 30px 0 16px; }
+.hub .hub-subpanel > .powers { max-width: none; padding: 30px 0 46px; }
 @media (max-width: 820px) {
-  .hub { padding: 34px 16px 0; }
+  .hub { padding: 16px 16px 0; }
   .hub-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 7px; border-radius: 18px; }
   .hub-tab { padding: 9px 10px 8px; border-radius: 11px; }
   .hub-tab-label { font-size: 0.72rem; }
   .hub-tab-hint { font-size: 0.5rem; }
   .hub-tab-badge { font-size: 0.5rem; padding: 1px 5px; }
-  .hub .hub-panel > .game,
-  .hub .hub-panel > .battle,
-  .hub .hub-panel > .book,
-  .hub .hub-panel > .paldex,
-  .hub .hub-panel > .powers { padding: 22px 0 36px; }
+  .sub-tabs { margin-top: 14px; padding: 5px; }
+  .sub-tab { padding: 8px 11px; font-size: 0.64rem; }
+  .hub .hub-subpanel > .game,
+  .hub .hub-subpanel > .battle,
+  .hub .hub-subpanel > .book,
+  .hub .hub-subpanel > .paldex { padding: 22px 0 36px; }
+  .hub .hub-subpanel > .strip { padding: 20px 0 8px; }
+  .hub .hub-subpanel > .how { padding: 22px 0 12px; }
+  .hub .hub-subpanel > .powers { padding: 22px 0 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .hub-panel:not([hidden]) { animation: none; }
