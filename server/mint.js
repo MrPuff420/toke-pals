@@ -48,7 +48,60 @@ export function createMinter({
   salePriceMicroAlgos = 5_000_000,
   now = () => Date.now(),
 }) {
-  function cleanup() {
+  /**
+   * Check the chain for a purchase that was sent but not recorded, for
+   * example because the server restarted or the confirmation poll failed.
+   * Returns the confirmed round when the pal transfer landed, else null.
+   */
+  async function confirmedSale(attempt) {
+    if (!attempt || attempt.mode !== 'real') return null;
+    if (attempt.transferTxnId) {
+      try {
+        const info = await algod.pendingTransactionInformation(attempt.transferTxnId).do();
+        if (info && info.confirmedRound) return { confirmedRound: String(info.confirmedRound) };
+      } catch {
+        // The node may not know the transaction yet, or the lookup failed.
+      }
+    }
+    if (attempt.address && attempt.assetId) {
+      try {
+        const info = await algod.accountInformation(attempt.address).do();
+        const held = (info.assets || []).some(
+          (asset) =>
+            String(asset.assetId ?? asset['asset-id']) === String(attempt.assetId) &&
+            BigInt(asset.amount ?? 0) > 0n
+        );
+        if (held) return { confirmedRound: null };
+      } catch {
+        // A node problem leaves the attempt alone.
+      }
+    }
+    return null;
+  }
+
+  /** Save a confirmed sale record in the ledger (caller holds the lock and saves). */
+  function recordSale(attempt, confirmedRound) {
+    delete store.state.attempts[attempt.id];
+    const record = {
+      token: attempt.token,
+      assetId: attempt.assetId,
+      txId: attempt.transferTxnId,
+      paymentTxId: attempt.paymentTxnId,
+      priceMicroAlgos: attempt.priceMicroAlgos,
+      owner: attempt.address,
+      network: network.key,
+      mode: 'real',
+      metadataUrl: attempt.metadataUrl,
+      assetUrl: attempt.assetUrl || attempt.metadataUrl,
+      imageUrl: attempt.imageUrl,
+      confirmedRound: confirmedRound ?? null,
+      mintedAt: new Date(now()).toISOString(),
+    };
+    store.state.mints.real.push(record);
+    return record;
+  }
+
+  async function cleanup() {
     const t = now();
     let changed = false;
     for (const [id, attempt] of Object.entries(store.state.attempts)) {
@@ -56,6 +109,16 @@ export function createMinter({
         attempt.status === 'pending'
           ? attempt.createdAt + PENDING_TTL_MS
           : (attempt.startedAt || attempt.createdAt) + SUBMITTED_TTL_MS;
+      // A sent sale with no ledger record: check the chain before the lock
+      // expires, so a buyer who paid keeps the pal and it cannot be drawn again.
+      if (attempt.mode === 'real' && (attempt.status === 'submitting' || t > expiresAt)) {
+        const confirmed = await confirmedSale(attempt);
+        if (confirmed) {
+          recordSale(attempt, confirmed.confirmedRound);
+          changed = true;
+          continue;
+        }
+      }
       if (t > expiresAt) {
         delete store.state.attempts[id];
         changed = true;
@@ -161,7 +224,7 @@ export function createMinter({
   async function getState(rawMode) {
     const mode = normalizeMode(rawMode);
     return store.withLock(async () => {
-      if (cleanup()) await store.save();
+      if (await cleanup()) await store.save();
       return snapshot(mode);
     });
   }
@@ -208,7 +271,7 @@ export function createMinter({
     }
 
     return store.withLock(async () => {
-      if (cleanup()) await store.save();
+      if (await cleanup()) await store.save();
 
       const active = activeAttempt(mode);
       if (active) {
@@ -362,7 +425,7 @@ export function createMinter({
     let attempt;
 
     await store.withLock(async () => {
-      if (cleanup()) await store.save();
+      if (await cleanup()) await store.save();
       attempt = store.state.attempts[id];
       if (!attempt || attempt.mode !== mode) {
         throw new AppError(404, 'This purchase was not found or has expired. Start again.', 'ATTEMPT_NOT_FOUND');
@@ -452,10 +515,34 @@ export function createMinter({
       throw new AppError(500, 'Could not sign the NFT transfer. Please try again.', 'TREASURY_SIGN_FAILED');
     }
 
+    /** Finish a sale in the ledger, or return the record another request already saved. */
+    async function finishSale(confirmedRound) {
+      return store.withLock(async () => {
+        const current = store.state.attempts[id];
+        if (current) {
+          const record = recordSale(current, confirmedRound);
+          await store.save();
+          return { minted: record, state: snapshot('real') };
+        }
+        const existing = store.state.mints.real.find(
+          (item) => item.paymentTxId === attempt.paymentTxnId || item.txId === attempt.transferTxnId
+        );
+        if (existing) return { minted: existing, state: snapshot('real') };
+        throw new AppError(404, 'This purchase was not found or has expired.', 'ATTEMPT_NOT_FOUND');
+      });
+    }
+
     let result;
     try {
       result = await submitGroupAndConfirm(algod, allBlobs, attempt.paymentTxnId);
     } catch (err) {
+      // The group may have landed even when the submit call returned an error
+      // (for example a node failure during the confirmation poll). Check the
+      // chain before deciding what happened.
+      const confirmed = await confirmedSale(attempt);
+      if (confirmed) {
+        return finishSale(confirmed.confirmedRound);
+      }
       if (err instanceof AppError && !err.extra?.release) {
         // The group may have been broadcast. Keep the attempt locked until it
         // expires, so the same pal cannot be sold twice.
@@ -471,38 +558,14 @@ export function createMinter({
       throw new AppError(502, `Algorand rejected the transaction: ${friendlyNodeError(err)}`, 'SUBMIT_FAILED');
     }
 
-    return store.withLock(async () => {
-      const current = store.state.attempts[id];
-      if (!current) {
-        throw new AppError(404, 'This purchase was not found or has expired.', 'ATTEMPT_NOT_FOUND');
-      }
-      const record = {
-        token: current.token,
-        assetId: current.assetId,
-        txId: current.transferTxnId,
-        paymentTxId: current.paymentTxnId,
-        priceMicroAlgos: current.priceMicroAlgos,
-        owner: current.address,
-        network: network.key,
-        mode: 'real',
-        metadataUrl: current.metadataUrl,
-        assetUrl: current.assetUrl || current.metadataUrl,
-        imageUrl: current.imageUrl,
-        confirmedRound: result.confirmedRound,
-        mintedAt: new Date(now()).toISOString(),
-      };
-      delete store.state.attempts[id];
-      store.state.mints.real.push(record);
-      await store.save();
-      return { minted: record, state: snapshot('real') };
-    });
+    return finishSale(result.confirmedRound);
   }
 
   async function cancel({ mode: rawMode, attemptId }) {
     const mode = normalizeMode(rawMode);
     const id = String(attemptId || '');
     return store.withLock(async () => {
-      if (cleanup()) await store.save();
+      if (await cleanup()) await store.save();
       const attempt = store.state.attempts[id];
       if (!attempt || attempt.mode !== mode) return { cancelled: false };
       if (attempt.status !== 'pending') {

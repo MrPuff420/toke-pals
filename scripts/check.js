@@ -864,6 +864,66 @@ try {
   );
   pass('sale group: pay + opt-in + treasury transfer in one atomic group; sold pals never return; 420 cap holds');
 
+  // 4b. a sale that landed on chain but lost its ledger write (server restart
+  // or a failed confirmation poll) is recovered instead of staying locked.
+  const recoverStore = await createStore(path.join(tempDir, 'recover.json'));
+  recoverStore.state.assets['77'] = {
+    token: 77,
+    assetId: '777777',
+    txId: 'recover-mint-77',
+    confirmedRound: '1',
+    metadataBase: PUBLIC,
+    mintedAt: new Date().toISOString(),
+  };
+  await recoverStore.save();
+  const recoverMinter = createMinter({
+    store: recoverStore,
+    collection,
+    network: config.network,
+    algod: stubAlgod,
+    demoEnabled: true,
+    treasury,
+    salePriceMicroAlgos: PRICE,
+  });
+  const recoverBuyer = algosdk.generateAccount().addr.toString();
+  const recoverPrep = await recoverMinter.prepare({ mode: 'real', address: recoverBuyer, baseUrl: PUBLIC });
+  const recoverAttempt = recoverStore.state.attempts[recoverPrep.attemptId];
+  recoverAttempt.status = 'submitting';
+  recoverAttempt.startedAt = Date.now();
+  await recoverStore.save();
+  pending.set(recoverAttempt.transferTxnId, { confirmedRound: 6010n, poolError: '' });
+  const recovered = await recoverMinter.getState('real');
+  assert.equal(recovered.minted, 1, 'confirmed transfer is recorded as a sale');
+  assert.equal(recovered.inProgress, false, 'stuck lock is cleared');
+  assert.equal(recovered.mints[0].token, 77);
+  assert.equal(recovered.mints[0].owner, recoverBuyer);
+  assert.equal(recovered.mints[0].txId, recoverAttempt.transferTxnId);
+  assert.equal(recovered.mints[0].confirmedRound, '6010');
+  assert.equal(recoverStore.state.attempts[recoverPrep.attemptId], undefined);
+  // Fallback when the node no longer returns the transaction: the buyer holds the pal.
+  recoverStore.state.assets['78'] = {
+    token: 78,
+    assetId: '777778',
+    txId: 'recover-mint-78',
+    confirmedRound: '1',
+    metadataBase: PUBLIC,
+    mintedAt: new Date().toISOString(),
+  };
+  await recoverStore.save();
+  const recoverHolder = algosdk.generateAccount().addr.toString();
+  const recoverPrep2 = await recoverMinter.prepare({ mode: 'real', address: recoverHolder, baseUrl: PUBLIC });
+  const recoverAttempt2 = recoverStore.state.attempts[recoverPrep2.attemptId];
+  recoverAttempt2.status = 'submitting';
+  recoverAttempt2.startedAt = Date.now();
+  await recoverStore.save();
+  stubHoldings.set(recoverHolder, [{ assetId: 777778, amount: 1n }]);
+  const recoveredHolding = await recoverMinter.getState('real');
+  assert.equal(recoveredHolding.minted, 2, 'holding the pal counts as a confirmed sale');
+  assert.equal(recoveredHolding.inProgress, false);
+  assert.equal(recoveredHolding.mints[1].token, 78);
+  stubHoldings.delete(recoverHolder);
+  pass('stuck sale with a confirmed transfer is recovered from the chain and the lock is cleared');
+
   // 5. sales stay closed without a treasury wallet or without minted pals
   const emptyStore = await createStore(path.join(tempDir, 'empty.json'));
   const noTreasuryMinter = createMinter({
