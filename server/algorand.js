@@ -4,8 +4,106 @@ import { AppError } from './errors.js';
 
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 
+function algodStatus(err) {
+  return err?.status ?? err?.response?.status ?? err?.statusCode ?? null;
+}
+
+/** True when a request did not reach the node, so another host may serve it. */
+function shouldTryNextNode(err, write) {
+  const status = algodStatus(err);
+  if (status === 403 || status === 429 || status === 408) return true;
+  if (write) return false;
+  if (status !== null && status >= 500 && status <= 599) return true;
+  const code = String(err?.cause?.code || err?.code || '');
+  const message = String(err?.message || '');
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|UND_ERR/i.test(
+    `${code} ${message}`
+  );
+}
+
+/** How long to skip a node after a failure. Nodely sends retry-after. */
+function nodeCooldownMs(err) {
+  const headers = err?.response?.headers || {};
+  const retryAfter = Number(headers['retry-after']);
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(24 * 60 * 60 * 1000, Math.max(30 * 1000, retryAfter * 1000));
+  }
+  const status = algodStatus(err);
+  if (status === 403) return 10 * 60 * 1000;
+  if (status === 429) return 60 * 1000;
+  return 15 * 1000;
+}
+
+/**
+ * Algod client with failover. Reads and transaction submits try the next
+ * endpoint when a host is out of free quota, rate-limited, or unreachable.
+ * A failed host is skipped for a while so later calls go straight to a
+ * working node. With no fallbacks it returns a plain Algodv2 client.
+ */
 export function createAlgod(network) {
-  return new algosdk.Algodv2(network.algodToken, network.algodServer, network.algodPort);
+  const primary = new algosdk.Algodv2(network.algodToken, network.algodServer, network.algodPort);
+  const servers = Array.isArray(network.algodFallbacks) ? network.algodFallbacks : [];
+  if (servers.length === 0) return primary;
+
+  const clients = [primary];
+  for (const server of servers) {
+    try {
+      const parsed = new URL(server);
+      const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'http:' ? 80 : 443;
+      clients.push(new algosdk.Algodv2(network.algodToken, server, port));
+    } catch {
+      // Ignore a malformed fallback URL.
+    }
+  }
+  const downUntil = clients.map(() => 0);
+  const hosts = [network.algodServer, ...servers].map((url) => {
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  });
+  let preferred = 0;
+
+  async function run(method, args, write) {
+    let lastError = null;
+    const total = clients.length;
+    const now = Date.now();
+    for (let step = 0; step < total; step++) {
+      const index = (preferred + step) % total;
+      if (downUntil[index] > now) continue;
+      try {
+        const result = await clients[index][method](...args).do();
+        preferred = index;
+        return result;
+      } catch (err) {
+        if (!shouldTryNextNode(err, write)) throw err;
+        lastError = err;
+        const wasUp = downUntil[index] <= now;
+        downUntil[index] = Date.now() + nodeCooldownMs(err);
+        if (wasUp && process.env.SUPPRESS_ERROR_LOGS !== '1') {
+          console.warn(
+            `[algod] ${hosts[index]} gave HTTP ${algodStatus(err) || 'error'}; using the next node for a while.`
+          );
+        }
+      }
+    }
+    if (lastError) throw lastError;
+    // All nodes are cooling down: try the preferred one once anyway.
+    return clients[preferred][method](...args).do();
+  }
+
+  return new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (typeof prop !== 'string' || prop === 'then') return undefined;
+        return (...args) => ({
+          do: () => run(prop, args, prop === 'sendRawTransaction'),
+        });
+      },
+    }
+  );
 }
 
 export function isValidAddress(address) {

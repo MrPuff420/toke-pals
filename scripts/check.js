@@ -13,11 +13,12 @@ process.env.SUPPRESS_ERROR_LOGS = '1';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import algosdk from 'algosdk';
 import { buildRuntime } from '../server/index.js';
-import { buildArc69UpdateTxn, buildAssetDestroyTxn, verifySignedTxn } from '../server/algorand.js';
+import { buildArc69UpdateTxn, buildAssetDestroyTxn, createAlgod, verifySignedTxn } from '../server/algorand.js';
 import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
@@ -1719,6 +1720,46 @@ try {
   assert.ok(demoProgress.progress['2']);
   assert.equal(demoProgress.progress['1'], undefined);
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
+
+  // A quota-limited node is skipped, and later calls go straight to the backup.
+  let quotaHits = 0;
+  const quotaNode = http.createServer((req, res) => {
+    quotaHits += 1;
+    res.writeHead(403, { 'content-type': 'text/plain', 'retry-after': '60' });
+    res.end('Daily free API quota exceeded.');
+  });
+  const backupNode = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        'consensus-version': 'test',
+        fee: 0,
+        'genesis-hash': 'SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=',
+        'genesis-id': 'testnet-v1.0',
+        'last-round': 100,
+        'min-fee': 1000,
+      })
+    );
+  });
+  await new Promise((resolve) => quotaNode.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => backupNode.listen(0, '127.0.0.1', resolve));
+  try {
+    const failoverAlgod = createAlgod({
+      algodToken: '',
+      algodPort: quotaNode.address().port,
+      algodServer: `http://127.0.0.1:${quotaNode.address().port}`,
+      algodFallbacks: [`http://127.0.0.1:${backupNode.address().port}`],
+    });
+    const paramsOne = await failoverAlgod.getTransactionParams().do();
+    assert.equal(Number(paramsOne.firstValid), 100, 'backup node answers when the first is out of quota');
+    const paramsTwo = await failoverAlgod.getTransactionParams().do();
+    assert.equal(Number(paramsTwo.firstValid), 100);
+    assert.equal(quotaHits, 1, 'a quota-limited node is skipped during its cooldown');
+  } finally {
+    await new Promise((resolve) => quotaNode.close(resolve));
+    await new Promise((resolve) => backupNode.close(resolve));
+  }
+  pass('algod failover: a quota-limited node is skipped for the backup');
 
   console.log(`\n${results.length} checks passed.`);
 } finally {

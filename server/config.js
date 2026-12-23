@@ -8,7 +8,17 @@ export const NETWORKS = {
     key: 'testnet',
     label: 'TestNet',
     chainId: 416002,
-    algodServer: 'https://testnet-api.algonode.cloud',
+    algodServer: 'https://testnet-api.4160.nodely.dev',
+    // Public backup nodes, tried in order when the main node is down or out
+    // of free quota. The Render free plan shares its outbound IP with other
+    // apps, so the free Nodely quota can run out. dRPC serves TestNet without
+    // a key; Nodely's backup hosts are listed too.
+    algodFallbacks: [
+      'https://algorand-testnet.drpc.org',
+      'https://testnet-api.4160.nodely.dev',
+      'https://testnet-api.algonode.xyz',
+      'https://testnet-api.algonode.network',
+    ],
     algodPort: 443,
     explorerBase: 'https://lora.algokit.io/testnet',
     faucetUrl: 'https://bank.testnet.algorand.network/',
@@ -18,7 +28,11 @@ export const NETWORKS = {
     key: 'mainnet',
     label: 'MainNet',
     chainId: 416001,
-    algodServer: 'https://mainnet-api.algonode.cloud',
+    algodServer: 'https://mainnet-api.4160.nodely.dev',
+    algodFallbacks: [
+      'https://mainnet-api.algonode.xyz',
+      'https://mainnet-api.algonode.network',
+    ],
     algodPort: 443,
     explorerBase: 'https://lora.algokit.io/mainnet',
     faucetUrl: null,
@@ -103,6 +117,7 @@ export function loadConfig(env = process.env) {
     network: {
       ...base,
       algodServer,
+      algodFallbacks: customServer ? [] : base.algodFallbacks || [],
       algodPort: env.ALGOD_PORT ? Number(env.ALGOD_PORT) : defaultPort,
       algodToken: env.ALGOD_TOKEN || '',
       customNode: Boolean(customServer),
