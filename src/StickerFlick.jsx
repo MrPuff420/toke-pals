@@ -1695,6 +1695,9 @@ export default function StickerFlick({
   };
 
   const onPointerDown = (event) => {
+    // Controls on top of the board (such as the Signature Move button) must
+    // handle their own taps. Only a press on the canvas starts a flick.
+    if (event.target !== canvasRef.current) return;
     unlockSound();
     const g = gameRef.current;
     if (!g) return;
