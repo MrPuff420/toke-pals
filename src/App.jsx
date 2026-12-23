@@ -24,7 +24,8 @@ const TOP_TABS = [
 ];
 const SUB_TABS = {
   play: [
-    { key: 'game', label: 'Game' },
+    { key: 'select', label: 'Games' },
+    { key: 'game', label: 'Sticker Flick' },
     { key: 'battle', label: 'Battle' },
   ],
   collect: [
@@ -38,11 +39,12 @@ const SUB_TABS = {
   ],
 };
 const TOP_KEYS = TOP_TABS.map((item) => item.key);
-const DEFAULT_SUB = { play: 'game', collect: 'book', info: 'facts' };
+const DEFAULT_SUB = { play: 'select', collect: 'book', info: 'facts' };
 const HASH_ROUTES = {
   adopt: { tab: 'adopt', sub: null },
   mint: { tab: 'adopt', sub: null },
   play: { tab: 'play', sub: null },
+  select: { tab: 'play', sub: 'select' },
   collect: { tab: 'collect', sub: null },
   info: { tab: 'info', sub: null },
   game: { tab: 'play', sub: 'game' },
@@ -2371,6 +2373,7 @@ export default function App() {
     const { scroll = true, updateHash = true } = options;
     setTab(nextTab);
     if (nextSub) setSubTabs((prev) => ({ ...prev, [nextTab]: nextSub }));
+    else if (nextTab === 'play') setSubTabs((prev) => ({ ...prev, play: 'select' }));
     if (updateHash) {
       const hash = nextSub || nextTab;
       try {
@@ -2429,6 +2432,7 @@ export default function App() {
       const route = routeFromHash();
       setTab(route.tab);
       if (route.sub) setSubTabs((prev) => ({ ...prev, [route.tab]: route.sub }));
+      else if (route.tab === 'play') setSubTabs((prev) => ({ ...prev, play: 'select' }));
       if (HASH_ROUTES[raw]) {
         window.requestAnimationFrame(() => {
           hubRef.current?.scrollIntoView({ block: 'start' });
@@ -2535,6 +2539,7 @@ export default function App() {
   };
 
   const subTabBadge = (key) => {
+    if (key === 'select') return null;
     if (key === 'game') return HOLES.length;
     if (key === 'battle') return 'AI';
     if (key === 'book') return ownedIds.length;
@@ -2728,6 +2733,100 @@ export default function App() {
               onSelect={selectTab}
               onKeyDown={onSubTabKeyDown}
             />
+            <div
+              id="panel-select"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-select"
+              hidden={subTabs.play !== 'select'}
+            >
+              <section className="play-select" aria-labelledby="play-select-title">
+                <div className="play-select-head">
+                  <span className="kicker">Choose a game</span>
+                  <h2 id="play-select-title">Pick your game.</h2>
+                  <p className="section-lead">
+                    Play Sticker Flick to clear stages and level your cards, or take a card into an AI
+                    battle to win HSED. Choose one to start.
+                  </p>
+                </div>
+                <div className="play-options">
+                  <button
+                    type="button"
+                    className="play-option play-option-flick"
+                    onClick={() => selectTab('game')}
+                  >
+                    <span className="play-option-art">
+                      <img
+                        className="play-option-bg"
+                        src="/game/hangouts/couch-fort.jpg"
+                        alt=""
+                        width="480"
+                        height="270"
+                        draggable="false"
+                      />
+                      <img
+                        className="play-option-pal"
+                        src="/game/pals/budling.png"
+                        alt=""
+                        width="132"
+                        height="132"
+                        draggable="false"
+                      />
+                    </span>
+                    <span className="play-option-body">
+                      <span className="play-option-tag">12 stages · Mastery XP</span>
+                      <strong>Sticker Flick</strong>
+                      <span className="play-option-desc">
+                        Flick your pal into the snack bowl. Clear stages, use Signature Moves and level
+                        up your cards.
+                      </span>
+                      <span className="play-option-cta">Play Sticker Flick →</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="play-option play-option-battle"
+                    onClick={() => selectTab('battle')}
+                  >
+                    <span className="play-option-art">
+                      <img
+                        className="play-option-seed"
+                        src="/game/seed.png"
+                        alt=""
+                        width="120"
+                        height="120"
+                        draggable="false"
+                      />
+                      <img
+                        className="play-option-pal"
+                        src="/game/pals/shroomie.png"
+                        alt=""
+                        width="132"
+                        height="132"
+                        draggable="false"
+                      />
+                    </span>
+                    <span className="play-option-body">
+                      <span className="play-option-tag">AI rival · HSED wins</span>
+                      <strong>AI Battle</strong>
+                      <span className="play-option-desc">
+                        Fight a leveled card you own against an AI rival. Wins earn HSED, and higher levels
+                        pay more HSED per win.
+                      </span>
+                      <span className="play-option-cta">Open AI Battle →</span>
+                    </span>
+                  </button>
+                </div>
+                {ownedIds.length === 0 && (
+                  <p className="play-select-note">
+                    You need a card to play.{' '}
+                    <button type="button" className="text-btn" onClick={() => selectTab('adopt')}>
+                      Adopt a pal first →
+                    </button>
+                  </p>
+                )}
+              </section>
+            </div>
             <div
               id="panel-game"
               className="hub-panel hub-subpanel"
