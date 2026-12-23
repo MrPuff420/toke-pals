@@ -1827,6 +1827,8 @@ button {
   width: min(460px, 100vw);
   height: 100%;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 16px 16px 24px;
   background: var(--bg);
   color: var(--cream);
@@ -2576,7 +2578,7 @@ button {
   opacity: 0.72;
 }
 .hub-panel[hidden] { display: none; }
-.hub-panel:not([hidden]) { animation: hub-in 0.22s ease both; }
+.hub-panel:not([hidden]) { animation: hub-in 0.22s ease backwards; }
 @keyframes hub-in {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
