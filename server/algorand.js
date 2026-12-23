@@ -33,8 +33,9 @@ export function accountFromMnemonic(mnemonic) {
  * Build an unsigned ARC-69 ASA creation transaction for one 1-of-1 NFT.
  * total=1 and decimals=0 make it a non-divisible NFT. The asset URL points at
  * the image and the JSON metadata sits in the note. The treasury stays as
- * manager so game progress can update the metadata later. Reserve, freeze and
- * clawback remain unset.
+ * manager so game progress can update the metadata and so it can destroy an
+ * ASA that was minted wrong. The treasury is also the reserve address. Freeze
+ * and clawback remain unset.
  */
 export async function buildAssetCreateTxn(algod, { address, token, arc69, suggestedParams }) {
   const params = suggestedParams || (await algod.getTransactionParams().do());
@@ -46,6 +47,7 @@ export async function buildAssetCreateTxn(algod, { address, token, arc69, sugges
     assetName: token.name,
     unitName: 'TOKE',
     manager: address,
+    reserve: address,
     assetURL: arc69.url,
     assetMetadataHash: new Uint8Array(arc69.imageHash),
     note: arc69.bytes,
@@ -60,7 +62,8 @@ export async function buildAssetCreateTxn(algod, { address, token, arc69, sugges
 
 /**
  * Build an unsigned asset config transaction that replaces an ARC-69 note.
- * The manager must sign it. Other asset fields stay unchanged.
+ * The manager must sign it. Manager and reserve stay on the treasury; freeze
+ * and clawback stay empty.
  */
 export async function buildArc69UpdateTxn(algod, { address, assetId, note, suggestedParams }) {
   const params = suggestedParams || (await algod.getTransactionParams().do());
@@ -72,9 +75,30 @@ export async function buildArc69UpdateTxn(algod, { address, assetId, note, sugge
     sender: address,
     assetIndex: BigInt(assetId),
     manager: address,
-    // Reserve, freeze and clawback stay empty on these NFTs.
+    reserve: address,
+    // Freeze and clawback stay empty on these NFTs.
     strictEmptyAddressChecking: false,
     note: bytes,
+    suggestedParams: params,
+  });
+  return {
+    txn,
+    txnId: txn.txID(),
+    unsignedBase64: Buffer.from(algosdk.encodeUnsignedTransaction(txn)).toString('base64'),
+  };
+}
+
+/**
+ * Build an unsigned asset destroy transaction. The manager signs it, and the
+ * asset's creator must hold every unit. The treasury is the creator, the
+ * manager and the holder of every unsold pal, so it can destroy one that was
+ * minted wrong before it is sold.
+ */
+export async function buildAssetDestroyTxn(algod, { address, assetId, suggestedParams }) {
+  const params = suggestedParams || (await algod.getTransactionParams().do());
+  const txn = algosdk.makeAssetDestroyTxnWithSuggestedParamsFromObject({
+    sender: address,
+    assetIndex: BigInt(assetId),
     suggestedParams: params,
   });
   return {
@@ -332,12 +356,17 @@ export async function getAssetInfo(algod, assetId) {
       decimals: Number(params.decimals ?? 0),
       name: String(params.name || ''),
       unitName: String(params.unitName || params['unit-name'] || ''),
+      url: String(params.url || ''),
+      creator: params.creator ? String(params.creator) : null,
+      manager: params.manager ? String(params.manager) : null,
+      reserve: params.reserve ? String(params.reserve) : null,
+      total: String(params.total ?? 0),
     };
   } catch (err) {
     const status = statusOf(err);
     const message = String(err?.message || '');
     if (status === 404 || /asset does not exist/i.test(message)) {
-      return { exists: false, decimals: 0, name: '', unitName: '' };
+      return { exists: false, decimals: 0, name: '', unitName: '', url: '', creator: null, manager: null, reserve: null, total: '0' };
     }
     throw err;
   }

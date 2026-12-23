@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import algosdk from 'algosdk';
 import { buildRuntime } from '../server/index.js';
-import { buildArc69UpdateTxn, verifySignedTxn } from '../server/algorand.js';
+import { buildArc69UpdateTxn, buildAssetDestroyTxn, verifySignedTxn } from '../server/algorand.js';
 import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
@@ -323,7 +323,7 @@ try {
   assert.equal(firstTxn.assetConfig.assetURL, `${PUBLIC}/a/1.png#i`);
   assert.ok(Buffer.byteLength(firstTxn.assetConfig.assetURL) <= 96);
   assert.equal(firstTxn.assetConfig.manager.toString(), treasury.address, 'treasury can update metadata');
-  assert.equal(firstTxn.assetConfig.reserve, undefined);
+  assert.equal(firstTxn.assetConfig.reserve.toString(), treasury.address, 'reserve is the treasury wallet');
   assert.equal(firstTxn.assetConfig.freeze, undefined);
   assert.equal(firstTxn.assetConfig.clawback, undefined);
   assert.equal(Buffer.from(firstTxn.assetConfig.assetMetadataHash).toString('hex'), art1Hash, 'image SHA-256');
@@ -369,7 +369,22 @@ try {
   assert.equal(decodedUpdate.type, 'acfg');
   assert.equal(decodedUpdate.assetConfig.assetIndex, 800001n);
   assert.equal(decodedUpdate.assetConfig.manager.toString(), treasury.address);
+  assert.equal(decodedUpdate.assetConfig.reserve.toString(), treasury.address, 'reserve stays on the treasury');
   assert.deepEqual(Buffer.from(decodedUpdate.note), updatedNote.bytes);
+  const destroyTxn = await buildAssetDestroyTxn(stubAlgod, {
+    address: treasury.address,
+    assetId: 800001,
+    suggestedParams: suggested,
+  });
+  const decodedDestroy = algosdk.decodeUnsignedTransaction(
+    new Uint8Array(Buffer.from(destroyTxn.unsignedBase64, 'base64'))
+  );
+  assert.equal(decodedDestroy.type, 'acfg');
+  assert.equal(decodedDestroy.sender.toString(), treasury.address, 'treasury signs asset destroy');
+  assert.equal(decodedDestroy.assetConfig.assetIndex, 800001n);
+  assert.equal(decodedDestroy.assetConfig.manager, undefined, 'destroy clears the asset parameters');
+  assert.equal(decodedDestroy.assetConfig.reserve, undefined);
+  assert.equal(decodedDestroy.txID(), destroyTxn.txnId);
   const mintGroupId = Buffer.from(firstTxn.group).toString('base64');
   assert.equal(firstTxn.group.length, 32);
   for (const blob of sent[0].blobs) {
@@ -416,7 +431,7 @@ try {
   assert.equal(resumed.mintedCount, 420);
   assert.equal(sent.length, sentBeforeResume, 'a finished collection sends nothing');
   assert.equal(missingTokens(mintStore, 420).length, 0);
-  pass('mint-all: 420 ARC-69 ASAs to the treasury (manager kept) in groups of 16 or fewer, registry saved, resume is a no-op');
+  pass('mint-all: 420 ARC-69 ASAs to the treasury (manager and reserve kept, destroy supported) in groups of 16 or fewer, registry saved, resume is a no-op');
 
   // 3b. seed profile and seed token collection (stub node)
   const sentBeforeSeedTests = sent.length;
@@ -1044,6 +1059,7 @@ try {
     const proxyCreate = algosdk.decodeSignedTransaction(new Uint8Array(proxyGroup.blobs[0])).txn;
     assert.equal(proxyCreate.assetConfig.assetURL, `${publicOrigin}/a/1.png#i`);
     assert.equal(proxyCreate.assetConfig.manager.toString(), treasury.address);
+    assert.equal(proxyCreate.assetConfig.reserve.toString(), treasury.address);
     assert.equal(proxyRuntime.store.state.assets['1'].metadataBase, publicOrigin);
     const proxiedMetaBytes = Buffer.from(await (await fetch(`${proxyBase}/m/1.json`)).arrayBuffer());
     const proxiedMeta = JSON.parse(proxiedMetaBytes.toString('utf8'));
