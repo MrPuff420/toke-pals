@@ -1769,7 +1769,7 @@ button {
   place-items: center;
   container-type: size;
 }
-.game:not(.game-full) .flick-stage { height: min(68vh, 720px); }
+.game:not(.game-full) .flick-stage { height: min(calc(68vh - 44px), 676px); }
 .game-board {
   position: relative;
   border: 3px solid var(--ink);
@@ -1796,12 +1796,16 @@ button {
   }
 }
 .game-board:active { cursor: grabbing; }
+.flick-move-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+}
 .flick-move-btn {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  z-index: 2;
-  max-width: calc(100% - 28px);
+  max-width: 100%;
   padding: 11px 15px;
   font-size: 0.68rem;
   box-shadow: 4px 4px 0 var(--shadow);
@@ -2030,7 +2034,8 @@ button {
   .flick-top-stage { display: none; }
   .flick-btn { padding: 7px 7px; font-size: 0.52rem; gap: 4px; box-shadow: 2px 2px 0 var(--shadow); }
   .flick-cards-thumb { display: none; }
-  .flick-move-btn { right: 10px; bottom: 10px; padding: 8px 10px; font-size: 0.56rem; }
+  .flick-move-bar { min-height: 36px; }
+  .flick-move-btn { padding: 8px 10px; font-size: 0.56rem; }
   .flick-sheet-backdrop { align-items: flex-end; justify-content: center; }
   .flick-sheet {
     width: 100%;

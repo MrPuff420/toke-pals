@@ -721,14 +721,14 @@ export default function StickerFlick({
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
   const [soundOn, setSoundOn] = useState(readSoundOn);
-  const [full, setFull] = useState(true);
+  const [full, setFull] = useState(false);
   const [cardsOpen, setCardsOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const wasActive = useRef(active);
 
-  // Every fresh visit to the Game tab opens the full page game again.
+  // Every fresh visit to the Game tab starts in the normal screen view.
   useEffect(() => {
-    if (active && !wasActive.current) setFull(true);
+    if (active && !wasActive.current) setFull(false);
     if (!active) {
       setCardsOpen(false);
       setRulesOpen(false);
@@ -1695,8 +1695,8 @@ export default function StickerFlick({
   };
 
   const onPointerDown = (event) => {
-    // Controls on top of the board (such as the Signature Move button) must
-    // handle their own taps. Only a press on the canvas starts a flick.
+    // Board overlays and controls handle their own taps. Only a press on the
+    // canvas starts a flick.
     if (event.target !== canvasRef.current) return;
     unlockSound();
     const g = gameRef.current;
@@ -1795,7 +1795,7 @@ export default function StickerFlick({
               </button>
             ) : (
               <button type="button" className="btn btn-lime btn-sm flick-btn" onClick={() => setFull(true)}>
-                Fill screen
+                Full screen
               </button>
             )}
             <span className="flick-top-stage">
@@ -1868,21 +1868,6 @@ export default function StickerFlick({
           </div>
           <span className="hud-pill hud-best"><b>Score</b> {hud.score}</span>
         </div>
-
-        {sel && move && hud.status === 'playing' && (
-          <button
-            type="button"
-            className={`btn btn-pink btn-sm flick-move-btn ${
-              hud.moveUsed ? (hud.moveNext ? 'is-active' : 'is-used') : ''
-            }`}
-            onClick={onUseMove}
-            disabled={!ready || hud.status !== 'playing' || hud.moveUsed}
-            title={`${move.name}: ${move.blurb} once per stage`}
-          >
-            <span aria-hidden="true">✦</span>{' '}
-            {hud.moveUsed ? (hud.moveNext ? 'Move active' : 'Move used') : `Use ${move.name}`}
-          </button>
-        )}
 
         {failed && (
           <div className="game-overlay">
@@ -2047,6 +2032,24 @@ export default function StickerFlick({
         )}
           </div>
         </div>
+        {sel && move && (
+          <div className="flick-move-bar">
+            {hud.status === 'playing' && (
+              <button
+                type="button"
+                className={`btn btn-pink btn-sm flick-move-btn ${
+                  hud.moveUsed ? (hud.moveNext ? 'is-active' : 'is-used') : ''
+                }`}
+                onClick={onUseMove}
+                disabled={!ready || hud.moveUsed}
+                title={`${move.name}: ${move.blurb} once per stage`}
+              >
+                <span aria-hidden="true">✦</span>{' '}
+                {hud.moveUsed ? (hud.moveNext ? 'Move active' : 'Move used') : `Use ${move.name}`}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {cardsOpen && (
@@ -2225,7 +2228,7 @@ export default function StickerFlick({
                     ) : hud.moveUsed ? (
                       <em>Used this stage.</em>
                     ) : (
-                      <em>Use the pink button on the board.</em>
+                      <em>Use the pink button below the board.</em>
                     )}
                   </span>
                 </div>
@@ -2293,7 +2296,7 @@ export default function StickerFlick({
                 <p>
                   Every card brings its strain twist, Home Turf, Zoomies and Munchies, a Signature Move
                   once per stage, a Gold sticker bonus and Mastery (+5% score per level, up to Lv 20).
-                  The spotlight card scores 2× today. Use the pink move button on the board once per
+                  The spotlight card scores 2× today. Use the pink move button below the board once per
                   stage.
                 </p>
               </section>
