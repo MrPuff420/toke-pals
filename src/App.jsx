@@ -2846,6 +2846,7 @@ export default function App() {
                 playRequest={playRequest}
                 onAdopt={() => selectTab('adopt')}
                 active={tab === 'play' && subTabs.play === 'game'}
+                runScope={`${mode}:${mode === 'demo' ? 'demo' : address || ''}`}
               />
             </div>
             <div

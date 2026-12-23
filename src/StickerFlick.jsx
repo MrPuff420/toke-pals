@@ -41,6 +41,8 @@ const PAL_H = 100;
 const BEST_KEY = 'toke-sticker-flick-best';
 const SOUND_KEY = 'toke-sticker-flick-sound';
 const REST_KEY = 'toke-sticker-flick-rest';
+const RUN_KEY = 'toke-sticker-flick-run';
+const RUN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SPARK_COLOURS = ['#c6f25a', '#ffd35c', '#ff9ec4', '#fff6e3'];
 
 /** Home Turf: a card played in its own hangout. */
@@ -140,6 +142,42 @@ function readRest() {
 function writeRest(map) {
   try {
     localStorage.setItem(REST_KEY, JSON.stringify(map));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+/** The active run lives on the device so closing the app does not refill lives. */
+function readSavedRun(scope) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${RUN_KEY}:${scope}`) || 'null');
+    if (!raw || raw.version !== 1 || raw.scope !== scope || !raw.state) return null;
+    if (!Number.isFinite(Number(raw.savedAt)) || Date.now() - Number(raw.savedAt) > RUN_MAX_AGE_MS) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedRun(scope, cardId, state) {
+  try {
+    localStorage.setItem(
+      `${RUN_KEY}:${scope}`,
+      JSON.stringify({ version: 1, scope, cardId, savedAt: Date.now(), state })
+    );
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+function clearSavedRun(scope, cardId = null) {
+  try {
+    const key = `${RUN_KEY}:${scope}`;
+    if (cardId !== null) {
+      const raw = JSON.parse(localStorage.getItem(key) || 'null');
+      if (raw && raw.cardId !== cardId) return;
+    }
+    localStorage.removeItem(key);
   } catch {
     /* storage may be unavailable */
   }
@@ -599,10 +637,13 @@ export default function StickerFlick({
   playRequest = null,
   onAdopt = null,
   active = true,
+  runScope = 'local',
 }) {
   const boardRef = useRef(null);
   const canvasRef = useRef(null);
   const gameRef = useRef(null);
+  const runScopeRef = useRef(runScope);
+  runScopeRef.current = runScope;
   const onXpRef = useRef(onCardXp);
   onXpRef.current = onCardXp;
   const onSeedsRef = useRef(onSeedsEarned);
@@ -673,8 +714,12 @@ export default function StickerFlick({
       if (pickId !== null) setPickId(null);
       return;
     }
-    if (!pickId || !owned.some((card) => card.id === pickId)) setPickId(owned[0].id);
-  }, [owned, pickId]);
+    if (!pickId || !owned.some((card) => card.id === pickId)) {
+      const saved = readSavedRun(runScope);
+      const savedCard = saved && owned.find((card) => card.id === saved.cardId && !card.cooldown);
+      setPickId(savedCard ? savedCard.id : owned[0].id);
+    }
+  }, [owned, pickId, runScope]);
   const ownedSel = owned.find((c) => c.id === pickId) || null;
   const isCard = Boolean(ownedSel);
   const sel = ownedSel?.token || null;
@@ -830,6 +875,110 @@ export default function StickerFlick({
       if (g.soundOn) playSound(name, arg);
     };
 
+    /** Save the active run so closing the app keeps lives and stage progress. */
+    function saveRun() {
+      if (!g.card || g.card.kind !== 'card' || !g.card.id) return;
+      if (!['playing', 'fail', 'hole'].includes(g.status)) return;
+      writeSavedRun(runScopeRef.current, g.card.id, {
+        hole: g.hole, lives: g.lives, status: g.status, flicks: g.flicks,
+        score: g.score, seeds: g.seeds, totalStars: g.totalStars,
+        stars: g.stars, bonus: g.bonus, mult: g.mult, combo: g.combo,
+        moveUsed: g.moveUsed, extraFlicks: g.extraFlicks,
+        moveMods: { ...g.moveMods },
+        stageSeeds: g.stageSeeds, lastXp: g.lastXp, levelUp: g.levelUp,
+        holeStart: { ...g.holeStart },
+        pal: { x: g.pal.x, y: g.pal.y, vx: g.pal.vx, vy: g.pal.vy, tilt: g.pal.tilt || 0, pop: g.pal.pop || 0 },
+        layout: {
+          seeds: g.layout.seeds.map((c) => Boolean(c.taken)),
+          golden: Boolean(g.layout.golden?.taken),
+          boosts: (g.layout.boosts || []).map((b) => Boolean(b.used)),
+          portalCool: g.layout.portalCool || 0,
+        },
+        viewH: g.viewH,
+      });
+    }
+
+    function clearRun() {
+      if (!g.card || g.card.kind !== 'card' || !g.card.id) return;
+      clearSavedRun(runScopeRef.current, g.card.id);
+    }
+
+    /** Resume a saved run for the picked card. Returns false when nothing matches. */
+    function restoreRun() {
+      if (!g.card || g.card.kind !== 'card' || !g.card.id || g.resting || g.status !== 'idle') return false;
+      const saved = readSavedRun(runScopeRef.current);
+      if (!saved || saved.cardId !== g.card.id) return false;
+      const s = saved.state;
+      const hole = Number(s.hole);
+      const lives = Number(s.lives);
+      if (
+        !Number.isInteger(hole) || hole < 0 || hole >= HOLES.length ||
+        !Number.isInteger(lives) || lives < 1 || lives > STICKER_FLING_LIVES ||
+        !['playing', 'fail', 'hole'].includes(s.status)
+      ) {
+        clearRun();
+        return false;
+      }
+      const nums = (value, fallback = 0) =>
+        Number.isFinite(Number(value)) ? Math.max(0, Math.round(Number(value))) : fallback;
+      g.hole = hole;
+      g.lives = lives;
+      g.status = s.status;
+      g.flicks = nums(s.flicks);
+      g.score = nums(s.score);
+      g.seeds = nums(s.seeds);
+      g.totalStars = nums(s.totalStars);
+      g.stars = nums(s.stars);
+      g.bonus = nums(s.bonus);
+      g.mult = Number(s.mult) > 0 ? Number(s.mult) : 1;
+      g.combo = nums(s.combo);
+      g.moveUsed = Boolean(s.moveUsed);
+      g.extraFlicks = nums(s.extraFlicks);
+      g.moveMods = { ...freshMoveMods(), ...(s.moveMods && typeof s.moveMods === 'object' ? s.moveMods : {}) };
+      g.stageSeeds = nums(s.stageSeeds);
+      g.lastXp = nums(s.lastXp);
+      g.levelUp = nums(s.levelUp);
+      g.holeStart = { score: nums(s.holeStart?.score), seeds: nums(s.holeStart?.seeds) };
+      g.best = readBest();
+      g.layout = layoutHole(g.hole, g.arena);
+      if (Array.isArray(s.layout?.seeds)) {
+        g.layout.seeds.forEach((c, i) => { if (s.layout.seeds[i]) c.taken = true; });
+      }
+      if (g.layout.golden && s.layout?.golden) g.layout.golden.taken = true;
+      if (Array.isArray(s.layout?.boosts)) {
+        g.layout.boosts.forEach((b, i) => { if (s.layout.boosts[i]) b.used = true; });
+      }
+      g.layout.portalCool = Number(s.layout?.portalCool) > 0 ? Number(s.layout.portalCool) : 0;
+      const sameView = Number.isFinite(Number(s.viewH)) && Math.abs(Number(s.viewH) - g.viewH) < 1;
+      if (sameView && s.pal && Number.isFinite(Number(s.pal.x)) && Number.isFinite(Number(s.pal.y))) {
+        g.pal.x = Number(s.pal.x);
+        g.pal.y = Number(s.pal.y);
+        g.pal.vx = Number(s.pal.vx) || 0;
+        g.pal.vy = Number(s.pal.vy) || 0;
+        g.pal.tilt = Number(s.pal.tilt) || 0;
+        g.pal.pop = Number(s.pal.pop) || 0;
+      } else {
+        g.pal.x = g.layout.pal.x;
+        g.pal.y = g.layout.pal.y;
+        g.pal.vx = 0;
+        g.pal.vy = 0;
+        g.pal.tilt = 0;
+        g.pal.pop = 0;
+      }
+      g.dragging = false;
+      g.pointer = null;
+      g.particles = [];
+      g.trail = [];
+      g.comboPop = 0;
+      g.shake = 0;
+      g.fxCooldown = 0;
+      g.banner = null;
+      g.dirty = false;
+      physAcc = 0;
+      publish();
+      return true;
+    }
+
     // Current card + stage rules, read when a flick or a score happens.
     const stageNow = () => HOLES[Math.max(0, Math.min(g.hole, HOLES.length - 1))];
     const budgetNow = () => flickBudget(stageNow()) + g.extraFlicks;
@@ -955,10 +1104,12 @@ export default function StickerFlick({
         max: 1.9,
       };
       setHole();
+      saveRun();
     };
 
     /** Rest the current card after a lost run or a full 12-stage clear. */
     const reportRunEnd = () => {
+      clearRun();
       if (!g.card?.id) return;
       onRunLostRef.current?.({
         kind: 'card',
@@ -1022,6 +1173,7 @@ export default function StickerFlick({
       }
       sfx('clear');
       publish();
+      saveRun();
     };
 
     /** The flick limit ran out: roll back this try and offer a retry. */
@@ -1172,6 +1324,7 @@ export default function StickerFlick({
       g.shake = Math.max(g.shake, 0.3);
       sfx('move');
       publish();
+      saveRun();
       return true;
     };
 
@@ -1186,7 +1339,8 @@ export default function StickerFlick({
       const changed = !prev || prev.kind !== info.kind || prev.id !== info.id || prev.slug !== info.slug;
       if (changed) {
         if (g.status === 'idle') {
-          // Stay on the start screen with the new pick.
+          // Resume a saved run for this card, or stay on the start screen.
+          if (!restoreRun()) clearSavedRun(runScopeRef.current);
         } else if (wasResting || g.status === 'rest' || g.status === 'lost') {
           start();
         } else {
@@ -1233,6 +1387,7 @@ export default function StickerFlick({
       burst(g.pal.x, g.pal.y, 6, 'spark', 120);
       sfx('flick');
       publish();
+      saveRun();
     };
     g.pointerCancel = () => {
       g.dragging = false;
@@ -1352,6 +1507,7 @@ export default function StickerFlick({
           g.dirty = false;
           publish();
         }
+        saveRun();
       } else if (g.dirty) {
         g.dirty = false;
         publish();
