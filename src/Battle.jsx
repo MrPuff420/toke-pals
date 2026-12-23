@@ -41,7 +41,7 @@ function FighterCard({ fighter, hp, art }) {
   );
 }
 
-function ChainStatus({ chain, config }) {
+function ChainStatus({ chain, config, onRetry = null, retrying = false }) {
   if (!chain) return null;
   const explorer = config?.network?.explorerBase;
   if (chain.status === 'confirmed') {
@@ -60,6 +60,11 @@ function ChainStatus({ chain, config }) {
     return (
       <div className="battle-chain is-failed">
         <span>Battle saved on the server. On-chain update failed: {chain.error || 'try again later.'}</span>
+        {onRetry && (
+          <button type="button" className="btn btn-ink btn-sm" onClick={onRetry} disabled={retrying}>
+            {retrying ? 'Retrying…' : 'Retry update'}
+          </button>
+        )}
       </div>
     );
   }
@@ -105,6 +110,7 @@ export default function Battle({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
+  const [retrying, setRetrying] = useState(false);
   const [clock, setClock] = useState(() => Date.now());
 
   useEffect(() => {
@@ -134,7 +140,9 @@ export default function Battle({
   // seconds later. Poll progress and show the confirmed state when it lands.
   useEffect(() => {
     if (!result || !onReloadProgress) return undefined;
-    if (result.chain?.status !== 'pending' && result.chain?.status !== 'queued') return undefined;
+    const waitingChain = result.chain?.status === 'pending' || result.chain?.status === 'queued';
+    const retryingFailed = result.chain?.status === 'failed' && !retrying;
+    if (!waitingChain && !retryingFailed) return undefined;
     const tokenId = result.player?.tokenId;
     const live = tokenId ? progress?.[tokenId]?.chain : null;
     if (live && (live.status === 'confirmed' || live.status === 'failed')) {
@@ -142,14 +150,19 @@ export default function Battle({
       const liveAt = live.at ? Date.parse(live.at) : 0;
       const resultAt = result.chain.at ? Date.parse(result.chain.at) : 0;
       const newer = Boolean(live.at) && liveAt >= resultAt;
-      if (sameTx || newer) {
+      const changed =
+        live.status !== result.chain.status ||
+        live.txId !== result.chain.txId ||
+        live.error !== result.chain.error ||
+        live.at !== result.chain.at;
+      if ((sameTx || newer) && changed) {
         setResult((prev) => (prev ? { ...prev, chain: live } : prev));
         return undefined;
       }
     }
-    const timer = setInterval(() => onReloadProgress(mode), 4000);
+    const timer = setInterval(() => onReloadProgress(mode), waitingChain ? 4000 : 10000);
     return () => clearInterval(timer);
-  }, [result, progress, mode, onReloadProgress]);
+  }, [result, progress, mode, onReloadProgress, retrying]);
 
   const selected = owned.find((token) => token.id === selectedId) || null;
   const entry = selected ? progress?.[selected.id] : null;
@@ -167,6 +180,30 @@ export default function Battle({
   const battleUntil = entry?.battleCooldownUntil ? Date.parse(entry.battleCooldownUntil) : NaN;
   const battleCooldownMs = Number.isFinite(battleUntil) && battleUntil > clock ? battleUntil - clock : 0;
   const onCooldown = battleCooldownMs > 0;
+
+  const retryChain = async (tokenId) => {
+    if (!tokenId || retrying) return;
+    if (mode === 'real' && !address) {
+      onConnect?.();
+      return;
+    }
+    setRetrying(true);
+    setError(null);
+    try {
+      const payload = { mode, tokenId, baseUrl: window.location.origin };
+      if (mode === 'real') payload.address = address;
+      const data = await postJson('/api/progress/chain', payload);
+      if (data?.progress) onProgress?.(tokenId, data.progress);
+      setResult((prev) => {
+        if (!prev) return prev;
+        return { ...prev, chain: data?.chain || data?.progress?.chain || prev.chain };
+      });
+    } catch (err) {
+      setError(err.message || 'The NFT update could not be retried. Please try again.');
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const fight = async () => {
     if (!selected || busy || onCooldown) return;
@@ -366,7 +403,12 @@ export default function Battle({
                 <span>Total XP {result.progress.xp}</span>
               </div>
 
-              <ChainStatus chain={result.chain} config={config} />
+              <ChainStatus
+                chain={result.chain}
+                config={config}
+                onRetry={() => retryChain(result.player?.tokenId || selectedId)}
+                retrying={retrying}
+              />
               {result.seedReward?.error && (
                 <div className="battle-chain is-failed">
                   <span>HSED reward failed: {result.seedReward.error}</span>

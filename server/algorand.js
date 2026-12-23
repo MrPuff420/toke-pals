@@ -59,10 +59,13 @@ function describeNodeFailure(err) {
 }
 
 // Reads that every page load repeats. A short cache cuts free-node quota use
-// and lets /api/account and /api/holdings share one account lookup.
+// and lets /api/account, /api/holdings and game ownership checks share one
+// account lookup. Transaction params stay valid for many rounds, so a few
+// seconds of cache is safe and helps when several cards update at once.
 const READ_CACHE_MS = {
-  accountInformation: 20_000,
+  accountInformation: 60_000,
   getAssetByID: 5 * 60_000,
+  getTransactionParams: 5_000,
 };
 
 /**
@@ -130,6 +133,10 @@ export function createAlgod(network) {
   const lastFailure = clients.map(() => null);
   const cache = new Map();
 
+  function clearCached(method, args = []) {
+    cache.delete(`${method}:${JSON.stringify(args)}`);
+  }
+
   function failureInfo() {
     return hosts
       .map((host, index) => `${host} ${lastFailure[index] || 'cooling down'}`)
@@ -190,6 +197,7 @@ export function createAlgod(network) {
     {
       get(_target, prop) {
         if (typeof prop !== 'string' || prop === 'then') return undefined;
+        if (prop === '__clearCache') return clearCached;
         return (...args) => ({
           do: () => run(prop, args, prop === 'sendRawTransaction'),
         });
@@ -217,6 +225,13 @@ export function accountFromMnemonic(mnemonic) {
     throw new Error('TREASURY_MNEMONIC is not a valid 25-word Algorand recovery phrase.');
   }
   return { address: account.addr.toString(), sk: account.sk };
+}
+
+/** Drop a cached account read after a transfer or opt-in changes holdings. */
+export function clearAccountCache(algod, address) {
+  if (algod && typeof algod.__clearCache === 'function') {
+    algod.__clearCache('accountInformation', [address]);
+  }
 }
 
 /**
@@ -456,8 +471,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * nodes (for example dRPC) reject the next round with "Unknown block" before
  * that round exists, which made a sent purchase look unconfirmed.
  */
-export async function waitForTxConfirmation(algod, txId, waitRounds = 8, { intervalMs = 1000 } = {}) {
-  const polls = Math.max(1, Number(waitRounds) || 8) * 4;
+export async function waitForTxConfirmation(algod, txId, waitRounds = 8, { intervalMs = 1000, polls: maxPolls } = {}) {
+  const polls = Number.isFinite(Number(maxPolls)) && Number(maxPolls) > 0
+    ? Math.floor(Number(maxPolls))
+    : Math.max(1, Number(waitRounds) || 8) * 4;
   for (let i = 0; i < polls; i += 1) {
     try {
       const pending = await algod.pendingTransactionInformation(txId).do();
@@ -483,7 +500,7 @@ export async function waitForTxConfirmation(algod, txId, waitRounds = 8, { inter
  * Submit a signed transaction group and wait for it to confirm. An atomic
  * group confirms as a whole or not at all.
  */
-export async function submitGroupAndConfirm(algod, blobs, waitTxId, waitRounds = 8) {
+export async function submitGroupAndConfirm(algod, blobs, waitTxId, waitRounds = 8, options = {}) {
   let sendError = null;
   try {
     await algod.sendRawTransaction(blobs).do();
@@ -494,7 +511,7 @@ export async function submitGroupAndConfirm(algod, blobs, waitTxId, waitRounds =
 
   let pending;
   try {
-    pending = await waitForTxConfirmation(algod, waitTxId, waitRounds);
+    pending = await waitForTxConfirmation(algod, waitTxId, waitRounds, options);
   } catch (err) {
     if (err instanceof AppError && err.code === 'TXN_REJECTED') throw err;
     throw new AppError(

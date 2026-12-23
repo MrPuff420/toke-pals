@@ -304,6 +304,21 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     );
   });
 
+  app.post('/api/progress/chain', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const mode = body.mode === 'demo' ? 'demo' : 'real';
+    const baseUrl = requestBaseUrl(req, config, body.baseUrl);
+    res.json(
+      await battles.retryChain({
+        mode,
+        address: body.address,
+        tokenId: body.tokenId,
+        baseUrl,
+      })
+    );
+  });
+
   // ----- wallet seed profile and seed token withdrawals -----
   app.get('/api/profile/:address', async (req, res) => {
     res.set('Cache-Control', 'no-store');

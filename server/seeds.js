@@ -3,6 +3,7 @@ import algosdk from 'algosdk';
 import { AppError } from './errors.js';
 import {
   buildSeedClaimGroup,
+  clearAccountCache,
   friendlyNodeError,
   getAccountAssetBalance,
   getAssetInfo,
@@ -522,6 +523,8 @@ export function createSeedKeeper({
       return record;
     });
 
+    clearAccountCache(algod, attempt.address);
+    if (treasury) clearAccountCache(algod, treasury.address);
     const profile = await profileFor(attempt.address);
     return { claim, profile };
   }

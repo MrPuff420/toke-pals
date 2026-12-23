@@ -27,6 +27,8 @@ import { HOLES } from '../src/flickPhysics.js';
 export { BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL, battleWinSeedsForLevel };
 
 const MAX_XP_PER_REPORT = 500;
+const CHAIN_RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000, 1_800_000];
+const CHAIN_RETRY_MAX_ATTEMPTS = 12;
 const RUN_STATUSES = new Set(['playing', 'fail', 'hole']);
 const RUN_ID_MAX = 80;
 
@@ -368,9 +370,15 @@ export function createBattleManager({
   seeds = null,
   now = () => Date.now(),
   rng = () => crypto.randomInt(0, 1_000_000) / 1_000_000,
+  chainRetryDelays = CHAIN_RETRY_DELAYS_MS,
 }) {
   const chainQueues = new Map();
   const pendingWatches = new Map();
+  const chainRetryTimers = new Map();
+  const chainRetryAttempts = new Map();
+  const retryDelays = Array.isArray(chainRetryDelays) && chainRetryDelays.length
+    ? chainRetryDelays
+    : CHAIN_RETRY_DELAYS_MS;
   // ARC-69 updates confirm in a few seconds. If nodes are slow or out of
   // quota, return "pending" quickly and finish the check in the background.
   const ARC69_WAIT_ROUNDS = 4;
@@ -552,11 +560,43 @@ export function createBattleManager({
     schedule();
   }
 
+  /** Stop any background retry for one card's NFT update. */
+  function clearChainRetry(tokenId) {
+    const key = String(tokenId);
+    const timer = chainRetryTimers.get(key);
+    if (timer) clearTimeout(timer);
+    chainRetryTimers.delete(key);
+    chainRetryAttempts.delete(key);
+  }
+
+  /** Retry a failed NFT update later, with growing delays between tries. */
+  function scheduleChainRetry(tokenId, baseUrl, attempt = 1) {
+    const key = String(tokenId);
+    if (chainRetryTimers.has(key)) return;
+    const previous = chainRetryAttempts.get(key) || 0;
+    if (previous >= CHAIN_RETRY_MAX_ATTEMPTS) return;
+    const nextAttempt = Math.max(1, attempt, previous);
+    if (nextAttempt > CHAIN_RETRY_MAX_ATTEMPTS) return;
+    chainRetryAttempts.set(key, nextAttempt);
+    const delay = Math.max(1, Number(retryDelays[Math.min(nextAttempt - 1, retryDelays.length - 1)]) || 30_000);
+    const timer = setTimeout(() => {
+      chainRetryTimers.delete(key);
+      const current = store.state.progress?.[key]?.chain;
+      if (!current || current.status !== 'failed') {
+        clearChainRetry(tokenId);
+        return;
+      }
+      syncChain('real', tokenId, baseUrl, nextAttempt).catch(() => {});
+    }, delay);
+    if (typeof timer.unref === 'function') timer.unref();
+    chainRetryTimers.set(key, timer);
+  }
+
   /**
    * Write the latest progress into the card's ARC-69 note. Updates for one
    * token run one at a time, and each update reads the newest ledger value.
    */
-  function syncChain(mode, tokenId, baseUrl) {
+  function syncChain(mode, tokenId, baseUrl, retryAttempt = 0) {
     if (mode !== 'real') {
       return Promise.resolve({
         status: 'skipped',
@@ -567,6 +607,7 @@ export function createBattleManager({
     }
     const queueKey = String(tokenId);
     const run = async () => {
+      if (retryAttempt === 0) clearChainRetry(tokenId);
       const at = new Date(now()).toISOString();
       let result;
       let submittedTxId = null;
@@ -622,7 +663,10 @@ export function createBattleManager({
         });
         const signed = algosdk.signTransaction(built.txn, treasury.sk);
         submittedTxId = built.txnId;
-        const confirmed = await submitGroupAndConfirm(algod, [signed.blob], built.txnId, ARC69_WAIT_ROUNDS);
+        const confirmed = await submitGroupAndConfirm(algod, [signed.blob], built.txnId, ARC69_WAIT_ROUNDS, {
+          intervalMs: 2000,
+          polls: 6,
+        });
         result = {
           status: 'confirmed',
           txId: built.txnId,
@@ -655,6 +699,8 @@ export function createBattleManager({
         };
       }
       await saveChainState(tokenId, result);
+      if (result.status === 'confirmed') clearChainRetry(tokenId);
+      else if (result.status === 'failed') scheduleChainRetry(tokenId, baseUrl, retryAttempt + 1);
       return result;
     };
 
@@ -665,6 +711,24 @@ export function createBattleManager({
     });
     chainQueues.set(queueKey, tracked);
     return queued;
+  }
+
+  /** Retry a failed NFT note update now, for the Retry update button. */
+  async function retryChain({ mode: rawMode, address, tokenId: rawTokenId, baseUrl }) {
+    const mode = normalizeMode(rawMode);
+    const tokenId = parseTokenId(rawTokenId);
+    if (mode !== 'real') {
+      const progress = await entryFor(mode, tokenId);
+      return { mode, tokenId, chain: progress.chain, progress };
+    }
+    const before = await entryFor('real', tokenId);
+    if (before.chain?.status !== 'failed') {
+      return { mode, tokenId, chain: before.chain, progress: before };
+    }
+    await validateOwnership(mode, tokenId, address);
+    const chain = await syncChain('real', tokenId, baseUrl, 0);
+    const progress = await entryFor('real', tokenId);
+    return { mode, tokenId, chain, progress };
   }
 
   async function progressFor(rawMode, rawAddress = null) {
@@ -695,6 +759,8 @@ export function createBattleManager({
       for (const entry of Object.values(result.progress)) {
         if (entry.chain?.status === 'pending' && entry.chain.txId) {
           watchPending(entry.tokenId, entry.chain.txId);
+        } else if (entry.chain?.status === 'failed') {
+          scheduleChainRetry(entry.tokenId, config?.publicBaseUrl || '', 1);
         }
       }
     }
@@ -1013,5 +1079,5 @@ export function createBattleManager({
     };
   }
 
-  return { progressFor, addXp, fight, saveRun, reportRunLost };
+  return { progressFor, addXp, fight, saveRun, reportRunLost, retryChain };
 }

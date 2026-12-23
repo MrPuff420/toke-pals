@@ -281,6 +281,7 @@ try {
   };
   const sent = [];
   const pending = new Map();
+  let stubChainFail = false;
   let nextAsset = 800000n;
   let stubAsset = { exists: true, decimals: 2, name: 'Harvest Seeds testnet', unitName: 'HSed' };
   const stubHoldings = new Map();
@@ -309,6 +310,11 @@ try {
     getTransactionParams: () => ({ do: async () => suggested }),
     sendRawTransaction: (blobs) => ({
       do: async () => {
+        if (stubChainFail) {
+          const err = new Error('All Algorand nodes failed: test quota');
+          err.status = 502;
+          throw err;
+        }
         const list = Array.isArray(blobs) ? blobs : [blobs];
         const ids = [];
         for (const blob of list) {
@@ -2130,6 +2136,64 @@ try {
   const demoRunProgress = await battle.progressFor('demo');
   assert.equal(demoRunProgress.progress['2'].run.runId, 'demo-run-1', 'demo mode also keeps a live run');
   pass('Sticker Flick server runs: fresh start gated by rest and stage 1, no jumps, no life refill, no expiry, full rest after finish');
+
+  // A failed ARC-69 update retries with backoff and can be retried by hand.
+  const failedAt = new Date(battleNow).toISOString();
+  battleStore.state.progress['1'] = {
+    ...battleStore.state.progress['1'],
+    chain: { status: 'failed', txId: null, confirmedRound: null, error: 'All Algorand nodes failed: test', at: failedAt },
+  };
+  stubChainFail = true;
+  const autoBattle = createBattleManager({
+    store: battleStore,
+    collection,
+    algod: stubAlgod,
+    treasury,
+    config: { publicBaseUrl: PUBLIC },
+    network: config.network,
+    seeds: battleSeeds,
+    now: () => battleNow,
+    rng: () => 0.5,
+    chainRetryDelays: [10, 20],
+  });
+  try {
+    const failedRetry = await autoBattle.retryChain({
+      mode: 'real',
+      address: battleHolder,
+      tokenId: 1,
+      baseUrl: PUBLIC,
+    });
+    assert.equal(failedRetry.chain.status, 'failed', 'a node failure leaves the update failed');
+    stubChainFail = false;
+    let autoDone = null;
+    for (let i = 0; i < 50 && !autoDone; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const check = await autoBattle.progressFor('real');
+      if (check.progress['1']?.chain?.status === 'confirmed') autoDone = check.progress['1'].chain;
+    }
+    assert.ok(autoDone, 'a failed update retries later and confirms when nodes recover');
+    assert.ok(autoDone.txId, 'automatic retry sends a new ARC-69 update');
+
+    // The manual retry path also works after a failure.
+    battleStore.state.progress['1'].chain = {
+      status: 'failed',
+      txId: null,
+      confirmedRound: null,
+      error: 'All Algorand nodes failed: test',
+      at: new Date(battleNow).toISOString(),
+    };
+    const manualRetry = await autoBattle.retryChain({
+      mode: 'real',
+      address: battleHolder,
+      tokenId: 1,
+      baseUrl: PUBLIC,
+    });
+    assert.equal(manualRetry.chain.status, 'confirmed', 'manual retry confirms the update');
+    assert.ok(manualRetry.chain.txId);
+  } finally {
+    stubChainFail = false;
+  }
+  pass('failed ARC-69 updates retry with backoff and a manual retry confirms the note');
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.
@@ -2139,7 +2203,9 @@ try {
     res.writeHead(403, { 'content-type': 'text/plain', 'retry-after': '60' });
     res.end('Daily free API quota exceeded.');
   });
+  let backupHits = 0;
   const backupNode = http.createServer((req, res) => {
+    backupHits += 1;
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(
       JSON.stringify({
@@ -2165,6 +2231,7 @@ try {
     assert.equal(Number(paramsOne.firstValid), 100, 'backup node answers when the first is out of quota');
     const paramsTwo = await failoverAlgod.getTransactionParams().do();
     assert.equal(Number(paramsTwo.firstValid), 100);
+    assert.equal(backupHits, 1, 'repeated transaction params reads use the short cache');
     assert.equal(quotaHits, 1, 'a quota-limited node is skipped during its cooldown');
     // dRPC rejects wait-for-block-after for the next round with "Unknown block".
     // Confirmation must not depend on that call.

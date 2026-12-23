@@ -3,6 +3,7 @@ import algosdk from 'algosdk';
 import { AppError } from './errors.js';
 import {
   buildSaleGroup,
+  clearAccountCache,
   friendlyNodeError,
   isValidAddress,
   submitGroupAndConfirm,
@@ -66,6 +67,7 @@ export function createMinter({
     }
     if (attempt.address && attempt.assetId) {
       try {
+        clearAccountCache(algod, attempt.address);
         const info = await algod.accountInformation(attempt.address).do();
         const held = (info.assets || []).some(
           (asset) =>
@@ -523,6 +525,8 @@ export function createMinter({
 
     /** Finish a sale in the ledger, or return the record another request already saved. */
     async function finishSale(confirmedRound) {
+      clearAccountCache(algod, attempt.address);
+      if (treasury) clearAccountCache(algod, treasury.address);
       return store.withLock(async () => {
         const current = store.state.attempts[id];
         if (current) {
