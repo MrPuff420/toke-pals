@@ -7,7 +7,7 @@
  * change a card with a wallet signature. The top 5 places win seed prizes,
  * and at least 2 entries are needed to run the week.
  */
-export const ROYAL_PRIZES = Object.freeze([10000, 5000, 2500, 1000, 500]);
+export const ROYAL_PRIZES = Object.freeze([25000, 12500, 6250, 2500, 1250]);
 export const ROYAL_MAX_PRIZE = ROYAL_PRIZES[0];
 export const ROYAL_MIN_ENTRIES = 2;
 export const ROYAL_MAX_ROUNDS = 30;

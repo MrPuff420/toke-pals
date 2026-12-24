@@ -2235,7 +2235,7 @@ try {
   // 16. Weekly Battle Royal: Tuesday 22:20 UTC weeks (16:20 CST), one free
   // entry per wallet with a wallet signature, real card levels, ownership at
   // lock, top 5 seed prizes, and safe once-only payouts.
-  assert.deepEqual([...ROYAL_PRIZES], [10000, 5000, 2500, 1000, 500]);
+  assert.deepEqual([...ROYAL_PRIZES], [25000, 12500, 6250, 2500, 1250]);
   assert.equal(ROYAL_MIN_ENTRIES, 2);
   const royalStart = Date.UTC(2026, 11, 22, 22, 20, 0);
   assert.equal(new Date(royalStart).getUTCDay(), 2, 'the Royal opens on a Tuesday');
@@ -2339,7 +2339,7 @@ try {
   // HTTP routes respond and reject bad input.
   const royalHttp = await call('GET', '/api/royal');
   assert.equal(royalHttp.status, 200);
-  assert.deepEqual(royalHttp.json.prizes, [10000, 5000, 2500, 1000, 500]);
+  assert.deepEqual(royalHttp.json.prizes, [25000, 12500, 6250, 2500, 1250]);
   assert.equal(royalHttp.json.minEntries, 2);
   assert.equal(royalHttp.json.weekKey, royalWeekInfo(Date.now()).key);
   assert.equal((await call('POST', '/api/royal/enter', { address: 'not-an-address', tokenId: 1 })).status, 400);
@@ -2480,18 +2480,18 @@ try {
   assert.equal(royalWeekOne.entryCount, 5);
   assert.equal(royalWeekOne.standings.length, 5);
   assert.deepEqual(royalWeekOne.standings.map((row) => row.place), [1, 2, 3, 4, 5]);
-  assert.deepEqual(royalWeekOne.standings.map((row) => row.prize), [10000, 5000, 2500, 1000, 500]);
-  assert.deepEqual(royalWeekOne.payouts.map((payout) => payout.amount), [10000, 5000, 2500, 1000, 500]);
+  assert.deepEqual(royalWeekOne.standings.map((row) => row.prize), [25000, 12500, 6250, 2500, 1250]);
+  assert.deepEqual(royalWeekOne.payouts.map((payout) => payout.amount), [25000, 12500, 6250, 2500, 1250]);
   assert.ok(royalWeekOne.payouts.every((payout) => payout.paid), 'every top 5 prize is paid');
   for (const payout of royalWeekOne.payouts) {
     assert.equal(royalStore.state.profiles[payout.address].seeds, payout.amount, `wallet gets ${payout.amount} seeds`);
   }
   const winnerAddress = royalWeekOne.standings[0].address;
   const fifthAddress = royalWeekOne.standings[4].address;
-  assert.equal(royalStore.state.profiles[winnerAddress].seeds, 10000);
-  assert.equal(royalStore.state.profiles[fifthAddress].seeds, 500);
+  assert.equal(royalStore.state.profiles[winnerAddress].seeds, 25000);
+  assert.equal(royalStore.state.profiles[fifthAddress].seeds, 1250);
   assert.equal((await royalSeeds.profileFor(winnerAddress)).canClaim, true, 'first prize can withdraw seeds');
-  assert.equal((await royalSeeds.profileFor(fifthAddress)).canClaim, false, 'fifth prize needs 500 more seeds to withdraw');
+  assert.equal((await royalSeeds.profileFor(fifthAddress)).canClaim, true, 'fifth prize can withdraw seeds');
   assert.equal(royalStore.state.royal.weeks['2026-12-22'].entries ? Object.keys(royalStore.state.royal.weeks['2026-12-22'].entries).length : 0, 0, 'resolved week drops its entry list');
   assert.equal(royalStore.state.progress['2'].xp, 1000, 'the Royal does not change card mastery');
   assert.equal(royalStore.state.progress['2'].wins, undefined, 'the Royal does not change the battle record');
@@ -2512,7 +2512,7 @@ try {
   // Direct prize path: large prizes allowed, idempotent id, safe limits.
   const prizeTester = algosdk.generateAccount().addr.toString();
   await assert.rejects(
-    () => royalSeeds.awardPrize(prizeTester, 10001, 'too-big'),
+    () => royalSeeds.awardPrize(prizeTester, 25001, 'too-big'),
     (err) => err.code === 'BAD_PRIZE_AMOUNT'
   );
   await assert.rejects(
@@ -2527,13 +2527,13 @@ try {
     () => royalSeeds.awardPrize('not-an-address', 100, 'bad-address'),
     (err) => err.code === 'BAD_ADDRESS'
   );
-  const paidPrize = await royalSeeds.awardPrize(prizeTester, 10000, 'weekly-test-prize');
-  assert.equal(paidPrize.accepted, 10000);
+  const paidPrize = await royalSeeds.awardPrize(prizeTester, 25000, 'weekly-test-prize');
+  assert.equal(paidPrize.accepted, 25000);
   assert.equal(paidPrize.duplicate, false);
-  assert.equal(paidPrize.seeds, 10000);
-  const repeatPrize = await royalSeeds.awardPrize(prizeTester, 10000, 'weekly-test-prize');
+  assert.equal(paidPrize.seeds, 25000);
+  const repeatPrize = await royalSeeds.awardPrize(prizeTester, 25000, 'weekly-test-prize');
   assert.equal(repeatPrize.duplicate, true);
-  assert.equal(repeatPrize.seeds, 10000, 'same prize id does not pay twice');
+  assert.equal(repeatPrize.seeds, 25000, 'same prize id does not pay twice');
   await assert.rejects(
     () => royalSeeds.awardPrize(prizeTester, 5000, 'weekly-test-prize'),
     (err) => err.code === 'PRIZE_CONFLICT'
@@ -2568,11 +2568,11 @@ try {
   assert.equal(royalWeekThree.void, false);
   assert.equal(royalWeekThree.entryCount, 2, 'entry with a sold card is removed at the lock');
   assert.ok(!royalWeekThree.standings.some((row) => row.address === royalWallets[1]), 'sold card is not in the result');
-  assert.deepEqual(royalWeekThree.payouts.map((payout) => payout.amount), [10000, 5000]);
+  assert.deepEqual(royalWeekThree.payouts.map((payout) => payout.amount), [25000, 12500]);
   assert.ok(royalWeekThree.payouts.every((payout) => payout.paid));
   assert.equal(weekThreeState.myEntry, null, 'the sold card entry is gone');
   assert.equal(sent.length, sentBeforeRoyal, 'Royal weeks never write NFT notes');
-  pass('weekly Battle Royal prizes: 10k/5k/2.5k/1k/500 seed payouts pay once, retry safely, void under 2 entries');
+  pass('weekly Battle Royal prizes: 25k/12.5k/6.25k/2.5k/1.25k seed payouts pay once, retry safely, void under 2 entries');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.
   let quotaHits = 0;
