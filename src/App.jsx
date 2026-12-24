@@ -975,7 +975,7 @@ const CARD_POWERS = [
   {
     tag: '06 · Care',
     title: 'Poke, treat and pet your pal',
-    text: 'Each card you own has its own bond meter. Each day (UTC), the first Treat and the first Pet on a card give small seed and XP rewards, with a daily bond cap of 30. Use all three actions once to earn the Care Pal badge. Care never changes battle power.',
+    text: 'Each card you own has its own bond meter. Poke gives Mastery XP, Treat gives seeds, and Pet gives extra bond. Each reward pays once per card each day (UTC), with a daily bond cap of 30 and a 3-minute cooldown between presses. Use all three actions once to earn the Care Pal badge. Care never changes battle power.',
   },
 ];
 
@@ -2186,6 +2186,7 @@ export default function App() {
           body: JSON.stringify({ address, tokenId, action, baseUrl: window.location.origin }),
         });
       } catch (err) {
+        if (err?.code === 'CARE_COOLDOWN') loadProgress();
         showToast('error', err.message || 'Care could not be saved. Please try again.');
         return null;
       }
@@ -2204,19 +2205,22 @@ export default function App() {
           return { ...prev, error: null, data: applySeedTotal({ ...base, seeds: balance }, balance) };
         });
       }
+      const gained = result?.gained || {};
+      const bits = [];
+      if (Number(gained.seeds) > 0) {
+        bits.push(`+${gained.seeds} seed${Number(gained.seeds) === 1 ? '' : 's'}`);
+      }
+      if (Number(gained.xp) > 0) bits.push(`+${gained.xp} XP`);
+      if (Number(gained.bonusBond) > 0) bits.push(`+${gained.bonusBond} bonus bond`);
       if (result?.badgeUnlocked) {
-        showToast('success', `Care Pal badge unlocked on #${pad(tokenId)}.`);
-      } else if (Number(result?.gained?.seeds) > 0 || Number(result?.gained?.xp) > 0) {
-        const bits = [];
-        if (Number(result.gained.seeds) > 0) {
-          bits.push(`+${result.gained.seeds} seed${Number(result.gained.seeds) === 1 ? '' : 's'}`);
-        }
-        if (Number(result.gained.xp) > 0) bits.push(`+${result.gained.xp} XP`);
+        const extra = bits.length ? ` (${bits.join(' · ')})` : '';
+        showToast('success', `Care Pal badge unlocked on #${pad(tokenId)}${extra}.`);
+      } else if (bits.length) {
         showToast('success', `#${pad(tokenId)}: ${bits.join(' · ')}.`);
       }
       return result;
     },
-    [address, applyProgressEntry, config, rememberSeeds, showToast]
+    [address, applyProgressEntry, config, loadProgress, rememberSeeds, showToast]
   );
 
   const handleClaimSeeds = useCallback(async () => {

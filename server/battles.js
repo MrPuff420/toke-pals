@@ -36,10 +36,13 @@ import { royalRngFor, simulateRoyal } from './royal.js';
 import {
   CARE_ACTIONS,
   CARE_BOND,
+  CARE_BOND_BONUS,
+  CARE_COOLDOWN_MS,
   CARE_DAILY_BOND_CAP,
   CARE_DAILY_SEEDS,
   CARE_DAILY_XP,
   careDayKey,
+  careRestLabel,
   careSummary,
 } from '../shared/care.js';
 
@@ -428,6 +431,7 @@ export function createBattleManager({
         dayActions: {},
         daySeeds: 0,
         dayXp: 0,
+        cooldownUntil: 0,
         updatedAt: null,
       };
       store.state.care[key] = care;
@@ -1275,9 +1279,21 @@ export function createBattleManager({
         care.daySeeds = 0;
         care.dayXp = 0;
       }
+      const cooldownUntil = whole(care.cooldownUntil);
+      if (cooldownUntil > at) {
+        const remaining = cooldownUntil - at;
+        throw new AppError(
+          429,
+          `Too fast! Wait ${careRestLabel(remaining)} before caring for this pal again.`,
+          'CARE_COOLDOWN',
+          { retryAfterSeconds: Math.ceil(remaining / 1000), cooldownUntil }
+        );
+      }
       const firstToday = !care.dayActions[action];
+      const bonusOffer = firstToday ? CARE_BOND_BONUS[action] : 0;
       const bondLeft = Math.max(0, CARE_DAILY_BOND_CAP - whole(care.dayPoints));
-      const bondGained = Math.min(CARE_BOND[action], bondLeft);
+      const bondGained = Math.min(CARE_BOND[action] + bonusOffer, bondLeft);
+      const bonusBond = Math.min(bonusOffer, bondGained);
       care.dayPoints = whole(care.dayPoints) + bondGained;
       care.bond = whole(care.bond) + bondGained;
       care.dayActions[action] = true;
@@ -1289,7 +1305,7 @@ export function createBattleManager({
         badgeUnlocked = true;
       }
 
-      const seedsGain = firstToday ? CARE_DAILY_SEEDS[action] : 0;
+      const seedsOffer = firstToday ? CARE_DAILY_SEEDS[action] : 0;
       const xpOffer = firstToday ? CARE_DAILY_XP[action] : 0;
       let xpAwarded = 0;
       let levelUp = false;
@@ -1331,7 +1347,37 @@ export function createBattleManager({
         store.state.progress[key] = entry;
       }
 
-      care.daySeeds = whole(care.daySeeds) + seedsGain;
+      // Seeds are credited in the same ledger save as the care state, so a
+      // saved care press always pays its daily seeds. The prize id stays
+      // idempotent per wallet, card, UTC day and action.
+      let seedsAwarded = 0;
+      let seedsBalance = null;
+      if (seeds) {
+        store.state.profiles ||= {};
+        store.state.seedAwards ||= {};
+        let profile = store.state.profiles[owner];
+        if (!profile || typeof profile !== 'object') {
+          profile = { seeds: 0, claims: [] };
+          store.state.profiles[owner] = profile;
+        }
+        profile.seeds = Math.max(0, Math.floor(Number(profile.seeds) || 0));
+        if (!Array.isArray(profile.claims)) profile.claims = [];
+        const prizeId = `care:${owner}:${tokenId}:${day}:${action}`;
+        if (seedsOffer > 0 && !store.state.seedAwards[prizeId]) {
+          profile.seeds += seedsOffer;
+          store.state.seedAwards[prizeId] = {
+            prizeId,
+            address: owner,
+            amount: seedsOffer,
+            at: iso,
+          };
+          seedsAwarded = seedsOffer;
+        }
+        seedsBalance = profile.seeds;
+      }
+
+      care.cooldownUntil = at + CARE_COOLDOWN_MS;
+      care.daySeeds = whole(care.daySeeds) + seedsAwarded;
       care.dayXp = whole(care.dayXp) + xpAwarded;
       care.updatedAt = iso;
       await store.save();
@@ -1340,35 +1386,17 @@ export function createBattleManager({
         at,
         day,
         iso,
-        seedsGain,
+        seedsAwarded,
+        seedsBalance,
         xpAwarded,
         bondGained,
+        bonusBond,
         badgeUnlocked,
         levelUp,
+        cooldownUntil: care.cooldownUntil,
         progress: publicProgress(tokenId, entry, at),
       };
     });
-
-    let seedsAwarded = 0;
-    let seedsBalance = null;
-    let seedError = null;
-    if (result.seedsGain > 0) {
-      if (!seeds) {
-        seedError = 'Seed rewards are not set up.';
-      } else {
-        try {
-          const paid = await seeds.awardPrize(
-            owner,
-            result.seedsGain,
-            `care:${owner}:${tokenId}:${result.day}:${action}`
-          );
-          seedsAwarded = Math.max(0, Number(paid.accepted) || 0);
-          seedsBalance = Number.isFinite(Number(paid.seeds)) ? Number(paid.seeds) : null;
-        } catch (err) {
-          seedError = err instanceof AppError ? err.message : friendlyNodeError(err);
-        }
-      }
-    }
 
     let chain = null;
     if (result.levelUp) {
@@ -1389,13 +1417,14 @@ export function createBattleManager({
       progress,
       gained: {
         bond: result.bondGained,
-        seeds: seedsAwarded,
+        bonusBond: result.bonusBond,
+        seeds: result.seedsAwarded,
         xp: result.xpAwarded,
       },
       badgeUnlocked: result.badgeUnlocked,
       levelUp: result.levelUp,
-      seedsBalance,
-      seedError,
+      seedsBalance: result.seedsBalance,
+      seedError: null,
       chain,
     };
   }
