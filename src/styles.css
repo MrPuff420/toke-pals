@@ -363,11 +363,16 @@ button {
 }
 
 .pod-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-family: var(--font-pixel);
   font-size: 0.82rem;
   letter-spacing: 0.04em;
   color: var(--ink);
+  text-decoration: none;
 }
+.pod-brand:hover { color: #6b3fb8; }
 
 .pod-led {
   display: inline-flex;
@@ -1518,6 +1523,17 @@ button {
 .footer-top { margin-left: auto; color: var(--yellow) !important; font-weight: 700; text-decoration: none; white-space: nowrap; }
 .footer-discord { text-decoration: none; white-space: nowrap; flex: 0 0 auto; }
 .footer-discord svg { flex: 0 0 auto; }
+.footer-tokelandia {
+  max-width: 1220px;
+  margin: 14px auto 0;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(169, 156, 212, 0.3);
+  color: #8f82bc;
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+.footer-tokelandia a { color: var(--lime); font-weight: 700; text-decoration: none; }
+.footer-tokelandia a:hover { text-decoration: underline; }
 
 /* ---------- toast ---------- */
 .toast {

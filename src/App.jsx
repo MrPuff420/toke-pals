@@ -681,7 +681,15 @@ function PalPod({
     <section className="pod-wrap" aria-label="Pal pod: adopt a random pal">
       <div className="pod">
         <div className="pod-head">
-          <span className="pod-brand">TOKELANDIA</span>
+          <a
+            className="pod-brand"
+            href="https://tokelandia.xyz"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Visit TokeLandia, the Algorand meta town"
+          >
+            TOKELANDIA <span aria-hidden="true">↗</span>
+          </a>
           <span className="pod-led"><i /> {!loaded ? 'BOOTING' : soldOut ? 'BOX EMPTY' : 'LINE OPEN'}</span>
         </div>
 
@@ -1674,6 +1682,12 @@ function Footer({ config }) {
         </a>
         <a href="#top" className="footer-top">Back to top ↑</a>
       </div>
+      <p className="footer-tokelandia">
+        Toke Pals is a TokeLandia collection.{' '}
+        <a href="https://tokelandia.xyz" target="_blank" rel="noopener noreferrer">
+          Explore TokeLandia, the Algorand meta town ↗
+        </a>
+      </p>
     </footer>
   );
 }
