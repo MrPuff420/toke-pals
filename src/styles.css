@@ -977,6 +977,32 @@ button {
 }
 
 .how-foot a { color: var(--yellow); font-weight: 700; }
+.pod-funds-note { margin: 8px 0 0; text-align: center; font-size: 0.68rem; line-height: 1.45; font-weight: 700; color: #4b3a70; }
+.pod-funds-note a { color: #b3266b; text-decoration: underline; }
+.funds { max-width: 980px; margin: 0 auto; padding: 26px 24px 6px; }
+.funds-head { max-width: 640px; margin: 0 auto; text-align: center; }
+.funds-head h2 { margin: 8px 0 0; font-size: 1.5rem; font-weight: 800; color: var(--cream); }
+.funds-bar { display: flex; max-width: 720px; margin: 18px auto 0; height: 34px; border: 3px solid var(--ink); border-radius: 12px; overflow: hidden; box-shadow: 3px 3px 0 var(--shadow); }
+.funds-seg { display: grid; place-items: center; font-family: var(--font-pixel); font-size: 0.62rem; color: var(--ink); border-right: 2px solid var(--ink); }
+.funds-seg:last-child { border-right: 0; }
+.funds-seg-hsed { background: var(--lime); }
+.funds-seg-prizes { background: var(--yellow); }
+.funds-seg-dev { background: var(--cyan); }
+.funds-list { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 720px; margin: 16px auto 0; padding: 0; }
+.funds-item { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; border: 3px solid var(--ink); border-radius: 14px; background: var(--cream); color: var(--ink); box-shadow: 3px 3px 0 var(--shadow); }
+.funds-item strong { font-family: var(--font-pixel); font-size: 1rem; }
+.funds-item span { font-size: 0.86rem; font-weight: 800; line-height: 1.3; }
+.funds-item em { font-style: normal; font-size: 0.68rem; font-weight: 700; color: #6b548f; }
+.funds-item-hsed { border-top-color: var(--lime); }
+.funds-item-prizes { border-top-color: var(--yellow); }
+.funds-item-dev { border-top-color: var(--cyan); }
+.funds-note { max-width: 720px; margin: 12px auto 0; text-align: center; font-size: 0.72rem; line-height: 1.45; font-weight: 700; color: var(--muted); }
+@media (max-width: 640px) {
+  .funds { padding: 18px 0 4px; }
+  .funds-list { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .funds-bar { height: 28px; }
+  .funds-seg { font-size: 0.52rem; }
+}
 
 /* ---------- pal-dex ---------- */
 .paldex { max-width: 1220px; margin: 0 auto; padding: 46px 24px 48px; }

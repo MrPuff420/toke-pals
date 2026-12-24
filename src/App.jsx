@@ -891,6 +891,10 @@ function PalPod({
               )}
 
               {helper}
+              <p className="pod-funds-note">
+                Where the ALGO goes: 45% real HSED · 35% prizes · 20% development.{' '}
+                <a href="#facts">See the split</a>
+              </p>
             </>
           )}
         </div>
@@ -958,6 +962,70 @@ function FactsStrip({ config }) {
           </span>
         </div>
       </div>
+    </section>
+  );
+}
+
+const FUNDS_SPLIT = [
+  { key: 'hsed', pct: 45, label: 'Buys real HSED on MainNet' },
+  { key: 'prizes', pct: 35, label: 'Prizes and giveaways' },
+  { key: 'dev', pct: 20, label: 'Development and expenses' },
+];
+
+/** ALGO from a full sell-out at the current price ladder, before fees. */
+function fullSellOutAlgo(config) {
+  const sale = saleInfoForConfig(config);
+  const count = Math.max(0, Number(sale.total) || 0);
+  const size = Math.max(1, Number(sale.groupSize) || 1);
+  const base = Number(sale.basePriceMicroAlgos) || 0;
+  const step = Number(sale.stepPriceMicroAlgos) || 0;
+  let micro = 0;
+  for (let i = 0; i < count; i += 1) micro += base + Math.floor(i / size) * step;
+  return micro / 1_000_000;
+}
+
+function FundsBreakdown({ config }) {
+  const totalAlgo = fullSellOutAlgo(config);
+  const formatAlgoShare = (pct) => {
+    const value = (totalAlgo * pct) / 100;
+    return value.toLocaleString('en-US', {
+      maximumFractionDigits: totalAlgo * pct % 100 === 0 ? 0 : 2,
+    });
+  };
+  return (
+    <section className="funds" aria-labelledby="funds-title">
+      <div className="funds-head">
+        <span className="kicker">Where the ALGO goes</span>
+        <h2 id="funds-title">Every adoption goes back into the project.</h2>
+        <p className="section-lead">
+          ALGO from sales is split three ways. Fees come off first. The split applies to real ALGO on
+          MainNet; this site runs on {config.network.label} today.
+        </p>
+      </div>
+      <div
+        className="funds-bar"
+        role="img"
+        aria-label="45% buys real HSED on MainNet, 35% prizes and giveaways, 20% development and expenses"
+      >
+        {FUNDS_SPLIT.map((row) => (
+          <span key={row.key} className={`funds-seg funds-seg-${row.key}`} style={{ width: `${row.pct}%` }}>
+            {row.pct}%
+          </span>
+        ))}
+      </div>
+      <ul className="funds-list">
+        {FUNDS_SPLIT.map((row) => (
+          <li key={row.key} className={`funds-item funds-item-${row.key}`}>
+            <strong>{row.pct}%</strong>
+            <span>{row.label}</span>
+            <em>{formatAlgoShare(row.pct)} ALGO at full sell-out</em>
+          </li>
+        ))}
+      </ul>
+      <p className="funds-note">
+        A full sell-out of 420 pals at the current price ladder is {totalAlgo.toLocaleString('en-US')} ALGO
+        before fees.
+      </p>
     </section>
   );
 }
@@ -3213,6 +3281,7 @@ export default function App() {
               hidden={subTabs.info !== 'facts'}
             >
               <FactsStrip config={config} />
+              <FundsBreakdown config={config} />
             </div>
             <div
               id="panel-how"
