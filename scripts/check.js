@@ -2378,6 +2378,16 @@ try {
   assert.equal(authPrep.tokenId, 1);
   assert.equal(authPrep.signers?.length ?? 1, 1);
   assert.equal(authPrep.signerIndexes[0], 0);
+  const authTxn = algosdk.decodeUnsignedTransaction(
+    new Uint8Array(Buffer.from(authPrep.txns[0], 'base64'))
+  );
+  assert.equal(authTxn.type, 'pay');
+  assert.equal(String(authTxn.payment.amount), '0', 'the Royal entry is a free 0 ALGO message');
+  assert.equal(String(authTxn.firstValid), '5000', 'the Royal entry uses the node first round');
+  assert.equal(String(authTxn.lastValid), '6000', 'the Royal entry uses the node last round');
+  assert.equal(authTxn.genesisID, suggested.genesisID, 'the Royal entry uses the node genesis id');
+  const authNote = Buffer.from(authTxn.note).toString('utf8');
+  assert.match(authNote, /^toke-pals:royal:entry:v1:2026-12-22:1:\d+$/);
   const wrongSignerPrep = await royal.prepareRoyalEntry({ address: royalWallets[0], tokenId: 1 });
   const wrongSignerSigned = signFor(royalAccounts[1], wrongSignerPrep.txns)[0];
   await assert.rejects(

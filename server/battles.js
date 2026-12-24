@@ -1495,27 +1495,24 @@ export function createBattleManager({
     const info = royalWeekInfo(now());
     if (!info.open) throw royalLockedError();
     const issuedAt = now();
-    const mainnet = network?.key === 'mainnet';
+    // Wallets such as Pera only show a live transaction. Use the node's
+    // current round and genesis hash, not fixed rounds that are already past.
+    let params;
+    try {
+      params = await algod.getTransactionParams().do();
+    } catch (err) {
+      throw new AppError(
+        502,
+        `Could not prepare the Royal entry on the Algorand node: ${friendlyNodeError(err)}`,
+        'NODE_UNAVAILABLE'
+      );
+    }
     const txn = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
       sender: owner,
       receiver: owner,
       amount: 0,
       note: new TextEncoder().encode(royalAuthNote({ weekKey: info.key, tokenId, issuedAt })),
-      suggestedParams: {
-        fee: 1000,
-        flatFee: true,
-        firstValid: 1,
-        lastValid: 1001,
-        genesisID: mainnet ? 'mainnet-v1.0' : 'testnet-v1.0',
-        genesisHash: new Uint8Array(
-          Buffer.from(
-            mainnet
-              ? 'wGHE2Pwdvd7S12BL5FaOP20EGYesN73ktiC1qzkkit8='
-              : 'SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=',
-            'base64'
-          )
-        ),
-      },
+      suggestedParams: { ...params, fee: 1000n, flatFee: true },
     });
     return {
       action: 'royal-entry',
