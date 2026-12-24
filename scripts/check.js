@@ -154,14 +154,14 @@ try {
   assert.equal(initialSale.groupIndex, 0);
   assert.equal(initialSale.groupPercent, 5);
   assert.equal(initialSale.basePriceMicroAlgos, PRICE);
-  assert.equal(initialSale.stepPriceMicroAlgos, 1_000_000);
+  assert.equal(initialSale.stepPriceMicroAlgos, 2_000_000);
   assert.equal(initialSale.priceMicroAlgos, PRICE);
   assert.equal(initialSale.priceAlgo, 5);
-  assert.equal(initialSale.nextPriceMicroAlgos, PRICE + 1_000_000);
-  assert.equal(initialSale.nextPriceAlgo, 6);
+  assert.equal(initialSale.nextPriceMicroAlgos, PRICE + 2_000_000);
+  assert.equal(initialSale.nextPriceAlgo, 7);
   assert.equal(initialSale.leftAtPrice, 21);
-  assert.equal(initialSale.maxPriceMicroAlgos, 24_000_000);
-  assert.equal(initialSale.maxPriceAlgo, 24);
+  assert.equal(initialSale.maxPriceMicroAlgos, 43_000_000);
+  assert.equal(initialSale.maxPriceAlgo, 43);
   assert.equal(initialSale.treasuryAddress, treasury.address);
   assert.equal(initialSale.mintedCount, 0);
   assert.equal(initialSale.ready, false);
@@ -198,33 +198,33 @@ try {
   assert.equal(closedPrep.json.error.code, 'NOT_MINTED');
   pass('config, sale status (closed until minted), collection, art and ARC-3 metadata endpoints');
 
-  // 2b. sale price ladder: 5% groups (21 pals), +1 ALGO per group, top 24 ALGO.
+  // 2b. sale price ladder: 5% groups (21 pals), +2 ALGO per group, top 43 ALGO.
   const ladder = (sold) => salePriceInfo(sold, 420);
   assert.equal(ladder(0).groupSize, 21);
   assert.equal(ladder(0).priceAlgo, 5);
   assert.equal(ladder(0).leftAtPrice, 21);
-  assert.equal(ladder(0).nextPriceAlgo, 6);
+  assert.equal(ladder(0).nextPriceAlgo, 7);
   assert.equal(ladder(20).priceAlgo, 5);
   assert.equal(ladder(20).leftAtPrice, 1);
-  assert.equal(ladder(20).nextPriceAlgo, 6);
-  assert.equal(ladder(21).priceAlgo, 6);
+  assert.equal(ladder(20).nextPriceAlgo, 7);
+  assert.equal(ladder(21).priceAlgo, 7);
   assert.equal(ladder(21).leftAtPrice, 21);
-  assert.equal(ladder(21).nextPriceAlgo, 7);
-  assert.equal(ladder(41).priceAlgo, 6);
-  assert.equal(ladder(42).priceAlgo, 7);
-  assert.equal(ladder(189).priceAlgo, 14);
-  assert.equal(ladder(209).priceAlgo, 14);
-  assert.equal(ladder(210).priceAlgo, 15);
-  assert.equal(ladder(398).priceAlgo, 23);
-  assert.equal(ladder(399).priceAlgo, 24);
-  assert.equal(ladder(419).priceAlgo, 24);
+  assert.equal(ladder(21).nextPriceAlgo, 9);
+  assert.equal(ladder(41).priceAlgo, 7);
+  assert.equal(ladder(42).priceAlgo, 9);
+  assert.equal(ladder(189).priceAlgo, 23);
+  assert.equal(ladder(209).priceAlgo, 23);
+  assert.equal(ladder(210).priceAlgo, 25);
+  assert.equal(ladder(398).priceAlgo, 41);
+  assert.equal(ladder(399).priceAlgo, 43);
+  assert.equal(ladder(419).priceAlgo, 43);
   assert.equal(ladder(419).leftAtPrice, 1);
   assert.equal(ladder(419).nextPriceAlgo, null);
-  assert.equal(ladder(420).priceAlgo, 24);
+  assert.equal(ladder(420).priceAlgo, 43);
   assert.equal(ladder(420).leftAtPrice, 0);
   assert.equal(ladder(420).nextPriceAlgo, null);
-  assert.equal(ladder(420).maxPriceAlgo, 24);
-  pass('sale price ladder: 5 ALGO for first 21, +1 ALGO every 21 adopted, top 24 ALGO');
+  assert.equal(ladder(420).maxPriceAlgo, 43);
+  pass('sale price ladder: 5 ALGO for first 21, +2 ALGO every 21 adopted, top 43 ALGO');
 
   // 2c. wallet seed profile over HTTP: address check, lifetime count, limits
   assert.equal((await call('GET', '/api/profile/not-an-address')).status, 400);
@@ -731,14 +731,14 @@ try {
     groupIndex: 0,
     groupPercent: 5,
     basePriceMicroAlgos: PRICE,
-    stepPriceMicroAlgos: 1_000_000,
+    stepPriceMicroAlgos: 2_000_000,
     priceMicroAlgos: PRICE,
     priceAlgo: 5,
-    nextPriceMicroAlgos: PRICE + 1_000_000,
-    nextPriceAlgo: 6,
+    nextPriceMicroAlgos: PRICE + 2_000_000,
+    nextPriceAlgo: 7,
     leftAtPrice: 21,
-    maxPriceMicroAlgos: 24_000_000,
-    maxPriceAlgo: 24,
+    maxPriceMicroAlgos: 43_000_000,
+    maxPriceAlgo: 43,
     treasuryAddress: treasury.address,
     mintedCount: 420,
     ready: true,
@@ -901,7 +901,7 @@ try {
   // Sell the rest: every pal leaves exactly once, then the box is sold out.
   const soldTokens = new Set([goodPrep.token]);
   let guard = 0;
-  let sawSixAlgo = false;
+  let sawSevenAlgo = false;
   let sawTopPrice = false;
   while ((await saleMinter.getState('real')).minted < 420) {
     guard += 1;
@@ -913,11 +913,11 @@ try {
     const loopPay = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(p.txns[0], 'base64')));
     assert.equal(loopPay.payment.amount, BigInt(expectedPrice), 'payment matches ladder price');
     if (soldBefore === 21) {
-      assert.equal(expectedPrice, 6_000_000);
-      sawSixAlgo = true;
+      assert.equal(expectedPrice, 7_000_000);
+      sawSevenAlgo = true;
     }
     if (soldBefore === 399) {
-      assert.equal(expectedPrice, 24_000_000);
+      assert.equal(expectedPrice, 43_000_000);
       sawTopPrice = true;
     }
     assert.ok(!soldTokens.has(p.token), `token ${p.token} is drawn only once`);
@@ -931,15 +931,15 @@ try {
     assert.equal(s.minted.priceMicroAlgos, expectedPrice);
     soldTokens.add(p.token);
   }
-  assert.ok(sawSixAlgo, 'the 22nd pal costs 6 ALGO');
-  assert.ok(sawTopPrice, 'the last 21 pals cost 24 ALGO');
+  assert.ok(sawSevenAlgo, 'the 22nd pal costs 7 ALGO');
+  assert.ok(sawTopPrice, 'the last 21 pals cost 43 ALGO');
   assert.equal(soldTokens.size, 420, 'all 420 tokens sold exactly once');
   const finalState = await saleMinter.getState('real');
   assert.equal(finalState.soldOut, true);
   assert.equal(finalState.remaining, 0);
   const soldOutInfo = saleMinter.saleInfo();
   assert.equal(soldOutInfo.sold, 420);
-  assert.equal(soldOutInfo.priceAlgo, 24);
+  assert.equal(soldOutInfo.priceAlgo, 43);
   assert.equal(soldOutInfo.leftAtPrice, 0);
   assert.equal(soldOutInfo.nextPriceAlgo, null);
   await assert.rejects(
@@ -984,7 +984,7 @@ try {
   assert.equal(atTwenty.sold, 20);
   assert.equal(atTwenty.priceMicroAlgos, PRICE);
   assert.equal(atTwenty.leftAtPrice, 1);
-  assert.equal(atTwenty.nextPriceMicroAlgos, PRICE + 1_000_000);
+  assert.equal(atTwenty.nextPriceMicroAlgos, PRICE + 2_000_000);
   const ladderPrep = await ladderMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
   assert.equal(ladderPrep.priceMicroAlgos, String(PRICE));
   const ladderPay = algosdk.decodeUnsignedTransaction(new Uint8Array(Buffer.from(ladderPrep.txns[0], 'base64')));
@@ -1000,7 +1000,7 @@ try {
     mintedAt: new Date().toISOString(),
   });
   await ladderStore.save();
-  assert.equal(ladderMinter.saleInfo().priceMicroAlgos, PRICE + 1_000_000, 'next checkout sees 6 ALGO');
+  assert.equal(ladderMinter.saleInfo().priceMicroAlgos, PRICE + 2_000_000, 'next checkout sees 7 ALGO');
   const ladderSale = await ladderMinter.submit({
     mode: 'real',
     attemptId: ladderPrep.attemptId,
@@ -1008,9 +1008,9 @@ try {
   });
   assert.equal(ladderSale.minted.priceMicroAlgos, PRICE, 'open checkout keeps its quoted 5 ALGO');
   const afterCross = await ladderMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
-  assert.equal(afterCross.priceMicroAlgos, String(PRICE + 1_000_000), 'new checkout after crossing costs 6 ALGO');
+  assert.equal(afterCross.priceMicroAlgos, String(PRICE + 2_000_000), 'new checkout after crossing costs 7 ALGO');
   await ladderMinter.cancel({ mode: 'real', attemptId: afterCross.attemptId });
-  pass('price ladder crossing: open checkout keeps its price, the next checkout costs 6 ALGO');
+  pass('price ladder crossing: open checkout keeps its price, the next checkout costs 7 ALGO');
 
   // 4b. a sale that landed on chain but lost its ledger write (server restart
   // or a failed confirmation poll) is recovered instead of staying locked.

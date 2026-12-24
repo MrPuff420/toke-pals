@@ -2,10 +2,10 @@
  * Toke Pals price ladder, shared by the server and the browser.
  *
  * The first 5% of the collection (21 of 420 pals) costs 5 ALGO.
- * Each next 5% group costs 1 ALGO more, up to 24 ALGO for the last group.
+ * Each next 5% group costs 2 ALGO more, up to 43 ALGO for the last group.
  */
 export const SALE_BASE_PRICE_MICRO_ALGOS = 5_000_000;
-export const SALE_STEP_PRICE_MICRO_ALGOS = 1_000_000;
+export const SALE_STEP_PRICE_MICRO_ALGOS = 2_000_000;
 export const SALE_GROUP_PERCENT = 5;
 
 /** Pals in one price group. 5% of 420 is 21. */

@@ -13,7 +13,7 @@ services:
       # so Algorand asset URLs stay under 96 bytes.
       - key: PUBLIC_BASE_URL
         value: https://mrpuff420.github.io/toke-pals
-      # Base price for the first 21 pals. The ladder adds 1 ALGO per 21 sold, up to 24 ALGO.
+      # Base price for the first 21 pals. The ladder adds 2 ALGO per 21 sold, up to 43 ALGO.
       - key: SALE_PRICE_MICRO_ALGOS
         value: "5000000"
       - key: SEED_CLAIM_THRESHOLD
