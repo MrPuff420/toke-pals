@@ -13,6 +13,9 @@ const EMPTY_STATE = () => ({
   seedAwards: {},
   progress: {},
   royal: { weeks: {} },
+  battles: {},
+  battleWeekly: {},
+  battleDaily: {},
   discord: { posted: {} },
 });
 
@@ -34,6 +37,9 @@ function repairState(raw) {
   state.progress ||= {};
   state.royal ||= { weeks: {} };
   state.royal.weeks ||= {};
+  if (!state.battles || typeof state.battles !== 'object') state.battles = {};
+  if (!state.battleWeekly || typeof state.battleWeekly !== 'object') state.battleWeekly = {};
+  if (!state.battleDaily || typeof state.battleDaily !== 'object') state.battleDaily = {};
   if (!state.discord || typeof state.discord !== 'object') state.discord = { posted: {} };
   if (!state.discord.posted || typeof state.discord.posted !== 'object') state.discord.posted = {};
   for (const key of Object.keys(state.attempts)) {

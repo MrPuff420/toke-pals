@@ -1145,7 +1145,7 @@ const ONCHAIN_FACTS = [
   {
     tag: '03 · The updates',
     title: 'When the note updates.',
-    text: 'Adoption writes the first note. Sticker Flick writes a new note when a card levels up. AI Battle writes a new note after every fight. Care writes a new note when a press levels the card up.',
+    text: 'Adoption writes the first note. Sticker Flick writes a new note when a card levels up. AI Battle writes a new note after a ranked fight (single, gauntlet, squad or weekly rival). Practice and the daily puzzle write no note. Care writes a new note when a press levels the card up.',
   },
   {
     tag: '04 · Fees',
@@ -1225,7 +1225,7 @@ const CARD_POWERS = [
   },
     { tag: '05 · AI battles',
     title: 'Fight for HSED',
-    text: 'Battle any leveled card you own against an AI rival. Wins earn HSED, and higher card levels pay more HSED per win. Wins and losses go on the card record. Higher levels make cards stronger in a fight. The treasury writes the record into the NFT note.',
+    text: 'Battle any leveled card you own against an AI rival. Each round, pick Attack, Guard or your pal\'s Signature Move (once per fight). Card traits set your stats: Chill feeds HP and defense, Munchies feeds attack, Zoomies feeds speed and Giggles feeds crit chance. Level adds 6% per level. Strain adds one small effect. The home hangout gives +8%, and the hangout ring adds +10% or -10% damage. Pick a mode: single fight, gauntlet of 3 rivals, squad of 3 cards, weekly rival, daily puzzle or practice. Wins earn HSED, a small XP bonus, and care bond and badges shorten the rest a little. Wins and losses go on the card record, and the treasury writes the record into the NFT note.',
   },
   {
     tag: '06 · Care',

@@ -49,8 +49,33 @@ import {
   careRestLabel,
   careSummary,
 } from '../shared/care.js';
+import {
+  BATTLE_ARENAS,
+  BATTLE_MODE_KEYS,
+  DAILY_PUZZLE_LEVEL,
+  DAILY_PUZZLE_SEEDS,
+  DAILY_PUZZLE_STAGES,
+  GAUNTLET_REWARD_MULT,
+  GAUNTLET_STAGES,
+  SQUAD_SIZE,
+  WEEKLY_RIVAL_LEVEL,
+  battleWinXpForBadges,
+  bondRestFactor,
+} from '../shared/battle.js';
+import {
+  buildBattleFighter,
+  createFighter,
+  publicBattleFighter,
+  publicFighter,
+  resolveRound,
+  seededRng,
+  seededRngState,
+  simulateBattle,
+  turnOrderNote,
+} from './battleEngine.js';
 
 export { BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL, battleWinSeedsForLevel };
+export { buildBattleFighter, simulateBattle };
 
 const MAX_XP_PER_REPORT = 500;
 const CHAIN_RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000, 1_800_000];
@@ -219,164 +244,6 @@ function publicProgress(tokenId, raw = {}, at = Date.now(), includeRun = false) 
   return progress;
 }
 
-/** Strain bonuses for AI battles. */
-const STRAIN_BATTLE = {
-  'Green Kush': { hp: 1.18, defense: 1.08 },
-  'Purple Haze': { speed: 1.15, hp: 0.95 },
-  'Golden Diesel': { attack: 1.15 },
-  'Blue Dream': { defense: 1.15 },
-  'Pink Runtz': { crit: 1.25 },
-  'White Widow': { hp: 1.1, defense: 1.1 },
-  'Red Dragon': { attack: 1.22, hp: 0.92, speed: 1.05 },
-};
-
-/** Signature move effects for AI battles, keyed by pal slug. */
-const MOVE_BATTLE = {
-  budling: { hp: 1.12, label: '+12% HP' },
-  'doobie-dog': { speed: 1.18, label: '+18% speed' },
-  'bong-buddy': { pierce: 0.25, label: 'ignores 25% defense' },
-  'gummy-bear': { defense: 1.15, label: '+15% defense' },
-  'pizza-pal': { attack: 1.15, label: '+15% attack' },
-  shroomie: { heal: 0.12, label: 'heals 12% HP each round' },
-  'blunt-buddy': { defense: 1.18, label: '+18% defense' },
-  'munchies-mug': { attack: 1.18, label: '+18% attack' },
-  'puff-cloud': { hp: 1.18, label: '+18% HP' },
-  'lil-lighter': { speed: 1.2, crit: 0.08, label: '+20% speed and crit' },
-};
-
-/** Turn a card's fixed traits and level into AI battle stats. */
-export function buildBattleFighter(token, rawLevel) {
-  const level = Math.max(1, Math.min(MASTERY_MAX, Math.floor(Number(rawLevel) || 1)));
-  const levelBonus = 1 + 0.06 * (level - 1);
-  const stats = token.stats || {};
-  const chill = Number(stats.chill) || 5;
-  const munchies = Number(stats.munchies) || 5;
-  const giggles = Number(stats.giggles) || 5;
-  const zoomies = Number(stats.zoomies) || 5;
-  const strain = STRAIN_BATTLE[token.strain] || {};
-  const move = MOVE_BATTLE[token.palSlug] || {};
-  const maxHp = Math.max(
-    1,
-    Math.round((42 + chill * 8) * levelBonus * (strain.hp || 1) * (move.hp || 1))
-  );
-  const attack = Math.max(
-    1,
-    Math.round((4 + munchies * 1.5) * levelBonus * (strain.attack || 1) * (move.attack || 1))
-  );
-  const defense = Math.max(
-    1,
-    Math.round((2 + chill * 0.55) * levelBonus * (strain.defense || 1) * (move.defense || 1))
-  );
-  const speed = Math.max(
-    1,
-    Math.round((5 + zoomies * 2) * levelBonus * (strain.speed || 1) * (move.speed || 1))
-  );
-  const crit = Math.min(
-    0.5,
-    (0.04 + giggles * 0.011 + (move.crit || 0)) * (strain.crit || 1)
-  );
-  return {
-    tokenId: token.id,
-    name: token.name,
-    pal: token.pal,
-    strain: token.strain,
-    hangout: token.hangout,
-    level,
-    move: token.move,
-    effect: move.label || null,
-    maxHp,
-    attack,
-    defense,
-    speed,
-    crit,
-    critPct: Math.round(crit * 100),
-    pierce: move.pierce || 0,
-    heal: move.heal || 0,
-  };
-}
-
-function publicFighter(fighter) {
-  return {
-    tokenId: fighter.tokenId,
-    name: fighter.name,
-    pal: fighter.pal,
-    strain: fighter.strain,
-    hangout: fighter.hangout,
-    level: fighter.level,
-    move: fighter.move,
-    effect: fighter.effect,
-    maxHp: fighter.maxHp,
-    attack: fighter.attack,
-    defense: fighter.defense,
-    speed: fighter.speed,
-    critPct: fighter.critPct,
-  };
-}
-
-/** Server-side turn simulation. Both sides act once per round; speed acts first. */
-export function simulateBattle(player, enemy, rng = () => 0.5) {
-  const p = { ...player, hp: player.maxHp };
-  const e = { ...enemy, hp: enemy.maxHp };
-  const log = [];
-  const order = p.speed === e.speed
-    ? (rng() < 0.5 ? [p, e] : [e, p])
-    : (p.speed > e.speed ? [p, e] : [e, p]);
-
-  const add = (round, actor, text) => {
-    log.push({
-      round,
-      side: actor === p ? 'player' : actor === e ? 'enemy' : 'system',
-      text,
-      playerHp: p.hp,
-      enemyHp: e.hp,
-    });
-  };
-
-  for (let round = 1; round <= 30 && p.hp > 0 && e.hp > 0; round += 1) {
-    for (const attacker of order) {
-      const defender = attacker === p ? e : p;
-      if (attacker.hp <= 0 || defender.hp <= 0) continue;
-      const roll = 0.86 + rng() * 0.28;
-      const crit = rng() < attacker.crit;
-      const armor = defender.defense * (1 - (attacker.pierce || 0));
-      const damage = Math.max(
-        1,
-        Math.round((attacker.attack * roll - armor * 0.45) * (crit ? 1.5 : 1))
-      );
-      defender.hp = Math.max(0, defender.hp - damage);
-      add(round, attacker, `${attacker.pal} hits ${defender.pal} for ${damage}${crit ? ' (critical!)' : ''}.`);
-      if (defender.hp <= 0) {
-        add(round, attacker, `${defender.pal} is down!`);
-        break;
-      }
-    }
-    for (const healer of [p, e]) {
-      if (healer.hp > 0 && healer.hp < healer.maxHp && healer.heal > 0) {
-        const healed = Math.min(
-          healer.maxHp - healer.hp,
-          Math.max(1, Math.round(healer.maxHp * healer.heal))
-        );
-        healer.hp += healed;
-        add(round, healer, `${healer.pal} heals ${healed} HP.`);
-      }
-    }
-  }
-
-  let won = e.hp <= 0 && p.hp > 0;
-  if (p.hp > 0 && e.hp > 0) {
-    won = p.hp / p.maxHp > e.hp / e.maxHp;
-    log.push({
-      round: 30,
-      side: 'system',
-      text: won ? 'Time! Your pal has more HP left.' : 'Time! The AI pal has more HP left.',
-      playerHp: p.hp,
-      enemyHp: e.hp,
-    });
-  } else if (p.hp <= 0 && e.hp <= 0) {
-    won = false;
-  }
-  return { won, log, playerHp: p.hp, enemyHp: e.hp };
-}
 
 /**
  * Card progress and AI battle coordinator.
@@ -1055,85 +922,639 @@ export function createBattleManager({
     };
   }
 
-  async function fight({ address, tokenId: rawTokenId, baseUrl }) {
-    const tokenId = parseTokenId(rawTokenId);
-    await validateOwnership(tokenId, address);
-    const playerToken = collection.getToken(tokenId);
+  // ----- interactive AI battles: one action per round, resolved on the server -----
+  const BATTLE_TTL_MS = 2 * 60 * 60 * 1000;
+  const BATTLE_KEEP_MAX = 300;
 
-    const result = await store.withLock(async () => {
-      ensureProgress();
-      const key = keyFor(tokenId);
-      const at = now();
-      const entry = rawEntry(key);
-      throwIfResting(
-        entry,
-        'battleCooldownUntil',
-        at,
-        'BATTLE_COOLDOWN',
-        (rest) => `This card rests for ${rest} before its next battle.`,
-        tokenId
+  function ensureBattles() {
+    if (!store.state.battles || typeof store.state.battles !== 'object') store.state.battles = {};
+    if (!store.state.battleWeekly || typeof store.state.battleWeekly !== 'object') store.state.battleWeekly = {};
+    if (!store.state.battleDaily || typeof store.state.battleDaily !== 'object') store.state.battleDaily = {};
+  }
+
+  function pruneBattles(at) {
+    ensureBattles();
+    for (const [id, item] of Object.entries(store.state.battles)) {
+      const startedAt = Date.parse(item?.startedAt || '') || 0;
+      if (at - startedAt > BATTLE_TTL_MS) delete store.state.battles[id];
+    }
+    const ids = Object.keys(store.state.battles);
+    if (ids.length > BATTLE_KEEP_MAX) {
+      ids.sort(
+        (a, b) =>
+          (Date.parse(store.state.battles[a]?.startedAt || '') || 0) -
+          (Date.parse(store.state.battles[b]?.startedAt || '') || 0)
       );
-      const before = publicProgress(tokenId, entry, at);
-      const playerFighter = buildBattleFighter(playerToken, before.level);
+      for (const old of ids.slice(0, ids.length - BATTLE_KEEP_MAX)) delete store.state.battles[old];
+    }
+  }
 
-      // Pick a different token and a level close to the player's card.
-      let enemyIndex = Math.floor(rng() * (collection.total - 1));
-      if (enemyIndex >= tokenId - 1) enemyIndex += 1;
-      const enemyToken = collection.getToken(enemyIndex + 1);
-      const levelOffset = Math.floor(rng() * 3) - 1;
-      const enemyLevel = Math.max(1, Math.min(MASTERY_MAX, before.level + levelOffset));
-      const enemyFighter = buildBattleFighter(enemyToken, enemyLevel);
+  function careBadgesFor(tokenId) {
+    const raw = store.state.care?.[keyFor(tokenId)] || null;
+    const summary = careSummary(raw, now(), tokenId);
+    return summary.badges.filter((badge) => badge.earned).map((badge) => badge.label);
+  }
 
-      const simulation = simulateBattle(playerFighter, enemyFighter, rng);
+  function careBondFor(tokenId) {
+    const raw = store.state.care?.[keyFor(tokenId)] || null;
+    return whole(raw?.bond);
+  }
 
-      entry.wins = whole(entry.wins) + (simulation.won ? 1 : 0);
-      entry.losses = whole(entry.losses) + (simulation.won ? 0 : 1);
-      entry.streak = simulation.won ? whole(entry.streak) + 1 : 0;
-      entry.bestStreak = Math.max(whole(entry.bestStreak), entry.streak, before.bestStreak);
-      entry.battleCooldownUntil = at + holoCooldownMs(BATTLE_COOLDOWN_MS, playerToken.holo);
-      entry.updatedAt = new Date(at).toISOString();
-      entry.chain = {
-        status: 'pending',
-        txId: null,
-        confirmedRound: null,
-        error: null,
-        at: new Date(at).toISOString(),
+  function levelForCard(tokenId) {
+    return levelForXp(whole(rawEntry(keyFor(tokenId)).xp)).level;
+  }
+
+  /** One strong rival for every player each Royal week. */
+  function weeklyRivalFor(at) {
+    const week = royalWeekInfo(at);
+    const digest = crypto
+      .createHash('sha256')
+      .update(`toke-pals:weekly-rival:${week.key}`)
+      .digest();
+    const tokenId = 1 + (digest.readUInt32BE(0) % collection.total);
+    return { week, tokenId, level: WEEKLY_RIVAL_LEVEL };
+  }
+
+  /** Today's puzzle: same 3 rivals, arena and rolls for every player. */
+  function dailyPuzzleFor(at) {
+    const day = careDayKey(at);
+    const base = seededRng(`toke-pals:daily:${day}`);
+    let draws = 0;
+    const roll = () => {
+      draws += 1;
+      return base();
+    };
+    const tokenIds = [];
+    while (tokenIds.length < DAILY_PUZZLE_STAGES) {
+      const id = 1 + Math.floor(roll() * collection.total);
+      if (!tokenIds.includes(id)) tokenIds.push(id);
+    }
+    const arena = BATTLE_ARENAS[Math.floor(roll() * BATTLE_ARENAS.length)];
+    return { day, tokenIds, arena, level: DAILY_PUZZLE_LEVEL, draws };
+  }
+
+  /** Pick distinct rival cards that are not in the player's own cards. */
+  function enemyPool(targetCount, excludeIds, rngFn) {
+    const exclude = new Set((excludeIds || []).map(Number));
+    const picked = [];
+    let guard = 0;
+    while (picked.length < targetCount && guard < 200) {
+      guard += 1;
+      const pool = [];
+      for (let id = 1; id <= collection.total; id += 1) {
+        if (!exclude.has(id) && !picked.includes(id)) pool.push(id);
+      }
+      if (!pool.length) break;
+      picked.push(pool[Math.min(pool.length - 1, Math.floor(rngFn() * pool.length))]);
+    }
+    return picked;
+  }
+
+  function publicBattle(record) {
+    const players = record.players.map((fighter, index) => ({
+      ...publicBattleFighter(fighter, index === record.playerIndex),
+      badges: careBadgesFor(fighter.tokenId),
+      bond: careBondFor(fighter.tokenId),
+    }));
+    const enemies = record.enemies.map((fighter, index) => ({
+      ...publicBattleFighter(fighter, index === record.enemyIndex),
+      badges: [],
+      bond: 0,
+    }));
+    return {
+      battleId: record.id,
+      mode: record.mode,
+      arena: record.arena,
+      round: record.round,
+      status: record.done ? 'done' : 'active',
+      done: Boolean(record.done),
+      won: record.won,
+      reason: record.reason || null,
+      turnNote: record.turnNote || '',
+      stagesCleared: record.stagesCleared || 0,
+      stage: { index: record.enemyIndex, total: record.enemies.length },
+      playerIndex: record.playerIndex,
+      enemyIndex: record.enemyIndex,
+      players,
+      enemies,
+      log: record.log,
+    };
+  }
+
+  async function startBattle({
+    address,
+    tokenId: rawTokenId,
+    tokenIds: rawTokenIds,
+    baseUrl,
+    mode: rawMode,
+    arena: rawArena,
+  }) {
+    const mode = rawMode === undefined || rawMode === null || rawMode === '' ? 'normal' : String(rawMode);
+    if (!BATTLE_MODE_KEYS.includes(mode)) {
+      throw new AppError(400, 'Battle mode is not valid.', 'BAD_MODE');
+    }
+    const owner = String(address || '').trim();
+    if (!isValidAddress(owner)) {
+      throw new AppError(400, 'Connect a valid Algorand wallet before battling.', 'BAD_ADDRESS');
+    }
+    let ids;
+    if (mode === 'squad') {
+      if (!Array.isArray(rawTokenIds)) {
+        throw new AppError(400, `Pick ${SQUAD_SIZE} cards for a squad battle.`, 'BAD_SQUAD');
+      }
+      ids = [];
+      for (const item of rawTokenIds) {
+        const id = parseTokenId(item);
+        if (!ids.includes(id)) ids.push(id);
+      }
+      if (ids.length !== SQUAD_SIZE) {
+        throw new AppError(400, `Pick ${SQUAD_SIZE} different cards for a squad battle.`, 'BAD_SQUAD');
+      }
+    } else {
+      ids = [parseTokenId(rawTokenId)];
+    }
+    for (const id of ids) await validateOwnership(id, owner);
+    const useCooldown = mode !== 'practice' && mode !== 'daily';
+
+    return store.withLock(async () => {
+      ensureProgress();
+      pruneBattles(now());
+      const at = now();
+      for (const id of ids) {
+        if (useCooldown) {
+          throwIfResting(
+            rawEntry(keyFor(id)),
+            'battleCooldownUntil',
+            at,
+            'BATTLE_COOLDOWN',
+            (rest) => `This card rests for ${rest} before its next battle.`,
+            id
+          );
+        }
+      }
+      // Starting a new fight drops this wallet's unfinished battles on the
+      // same cards. Another wallet cannot hold a valid battle on them.
+      for (const [otherId, item] of Object.entries(store.state.battles)) {
+        if (!item || item.done || !Array.isArray(item.tokenIds)) continue;
+        if (!item.tokenIds.some((tokenId) => ids.includes(tokenId))) continue;
+        if (item.address === owner) {
+          delete store.state.battles[otherId];
+        } else {
+          throw new AppError(
+            409,
+            'This card is already in a battle. Finish it first.',
+            'BATTLE_ACTIVE',
+            { tokenId: item.tokenIds[0] }
+          );
+        }
+      }
+
+      const week = royalWeekInfo(at);
+      const pickedArena =
+        mode === 'weekly' || mode === 'daily'
+          ? null
+          : BATTLE_ARENAS.includes(rawArena)
+            ? rawArena
+            : collection.getToken(ids[0]).hangout;
+      const levels = ids.map((id) => levelForCard(id));
+      let enemyDefs = [];
+      let finalArena = pickedArena;
+      let rngCount = 0;
+      let day = null;
+      if (mode === 'daily') {
+        const puzzle = dailyPuzzleFor(at);
+        day = puzzle.day;
+        finalArena = puzzle.arena;
+        rngCount = puzzle.draws;
+        enemyDefs = puzzle.tokenIds.map((tokenId) => ({
+          token: collection.getToken(tokenId),
+          level: puzzle.level,
+        }));
+      } else if (mode === 'weekly') {
+        const rival = weeklyRivalFor(at);
+        const token = collection.getToken(rival.tokenId);
+        finalArena = token.hangout;
+        enemyDefs = [{ token, level: rival.level }];
+      } else if (mode === 'gauntlet') {
+        const baseLevel = levels[0];
+        enemyDefs = enemyPool(GAUNTLET_STAGES, ids, rng).map((tokenId) => {
+          const offset = Math.floor(rng() * 3) - 1;
+          return {
+            token: collection.getToken(tokenId),
+            level: Math.max(1, Math.min(MASTERY_MAX, baseLevel + offset)),
+          };
+        });
+      } else if (mode === 'squad') {
+        const baseLevel = levels[0];
+        enemyDefs = enemyPool(SQUAD_SIZE, ids, rng).map((tokenId) => {
+          const offset = Math.floor(rng() * 3) - 1;
+          return {
+            token: collection.getToken(tokenId),
+            level: Math.max(1, Math.min(MASTERY_MAX, baseLevel + offset)),
+          };
+        });
+      } else {
+        const baseLevel = levels[0];
+        const [rivalId] = enemyPool(1, ids, rng);
+        const offset = Math.floor(rng() * 3) - 1;
+        enemyDefs = [
+          {
+            token: collection.getToken(rivalId),
+            level: Math.max(1, Math.min(MASTERY_MAX, baseLevel + offset)),
+          },
+        ];
+      }
+      if (!enemyDefs.length) {
+        throw new AppError(503, 'No rival card is free right now.', 'NO_RIVAL');
+      }
+
+      const record = {
+        id: crypto.randomUUID(),
+        address: owner,
+        mode,
+        arena: finalArena,
+        tokenIds: ids,
+        players: ids.map((id, index) =>
+          createFighter(
+            buildBattleFighter(collection.getToken(id), levels[index], { arena: finalArena }),
+            'player'
+          )
+        ),
+        playerIndex: 0,
+        enemies: enemyDefs.map((item) =>
+          createFighter(buildBattleFighter(item.token, item.level, { arena: finalArena }), 'enemy')
+        ),
+        enemyIndex: 0,
+        stagesCleared: 0,
+        round: 0,
+        log: [],
+        done: false,
+        won: null,
+        reason: null,
+        turnNote: '',
+        day,
+        weekKey: mode === 'weekly' ? week.key : null,
+        rngCount,
+        startedAt: new Date(at).toISOString(),
+        updatedAt: new Date(at).toISOString(),
       };
-      store.state.progress[key] = entry;
+      record.players[0].entered = true;
+      record.enemies[0].entered = true;
+      record.turnNote = turnOrderNote(record.players[0], record.enemies[0]);
+      store.state.battles[record.id] = record;
       await store.save();
-      const after = publicProgress(tokenId, entry, at);
-      return {
-        battleId: crypto.randomUUID(),
-        mode: 'real',
-        won: simulation.won,
-        enemyLevel,
-        player: publicFighter(playerFighter),
-        enemy: publicFighter(enemyFighter),
-        finalHp: { player: simulation.playerHp, enemy: simulation.enemyHp },
-        log: simulation.log,
-        progress: after,
-        chain: { status: 'pending', txId: null, confirmedRound: null, error: null },
-      };
+      return publicBattle(record);
     });
+  }
 
-    let seedReward = { amount: 0, balance: null, error: null };
-    if (result.won) {
-      try {
-        if (!seeds) throw new Error('Seed rewards are not set up.');
-        const winSeeds = battleWinSeedsForLevel(result.player.level);
-        const profile = await seeds.awardSeeds(address, winSeeds);
-        seedReward = { amount: winSeeds, balance: profile.seeds, error: null };
-      } catch (err) {
-        seedReward = {
-          amount: 0,
-          balance: null,
-          error: err instanceof AppError ? err.message : friendlyNodeError(err),
-        };
+  /** Save progress, streak, cooldown, XP and rewards for a finished battle. */
+  function settleBattleLocked(record, at) {
+    const iso = new Date(at).toISOString();
+    const mode = record.mode;
+    if (mode === 'practice') return { seedAmount: 0, changedTokenIds: [], xpByToken: {} };
+    ensureBattles();
+    if (mode === 'daily') {
+      const day = record.day;
+      store.state.battleDaily[day] ||= {};
+      const map = store.state.battleDaily[day];
+      const hpLeft = record.players.reduce((sum, f) => sum + Math.max(0, f.hp), 0);
+      const hpMax = record.players.reduce((sum, f) => sum + f.maxHp, 0) || 1;
+      const hpPct = Math.round((hpLeft / hpMax) * 100);
+      const score = Math.max(0, whole(record.stagesCleared) * 100 + hpPct);
+      const prev = map[record.address];
+      let seedAmount = 0;
+      let rewarded = Boolean(prev?.rewarded);
+      if (record.won && !rewarded) {
+        seedAmount = DAILY_PUZZLE_SEEDS;
+        rewarded = true;
+      }
+      map[record.address] = {
+        address: record.address,
+        score: Math.max(whole(prev?.score), score),
+        lastScore: score,
+        bestWon: Boolean(prev?.bestWon || record.won),
+        rewarded,
+        at: iso,
+      };
+      return { seedAmount, changedTokenIds: [], xpByToken: {} };
+    }
+    if (mode === 'weekly') {
+      store.state.battleWeekly[record.weekKey] ||= {};
+      const map = store.state.battleWeekly[record.weekKey];
+      const old = map[record.address] || { wins: 0, bestHpPct: 0 };
+      const lead = record.players[0];
+      const hpPct = Math.round((Math.max(0, lead.hp) / Math.max(1, lead.maxHp)) * 100);
+      map[record.address] = {
+        address: record.address,
+        wins: whole(old.wins) + (record.won ? 1 : 0),
+        bestHpPct: Math.max(whole(old.bestHpPct), record.won ? hpPct : 0),
+        lastAt: iso,
+      };
+    }
+
+    const won = Boolean(record.won);
+    const entered = record.players.filter((fighter) => fighter.entered);
+    const changedTokenIds = [];
+    const xpByToken = {};
+    for (const fighter of entered) {
+      const tokenId = fighter.tokenId;
+      const key = keyFor(tokenId);
+      const entry = rawEntry(key);
+      const care = careSummary(store.state.care?.[key] || null, at, tokenId);
+      const badgeCount = care.badges.filter((badge) => badge.earned).length;
+      entry.wins = whole(entry.wins) + (won ? 1 : 0);
+      entry.losses = whole(entry.losses) + (won ? 0 : 1);
+      entry.streak = won ? whole(entry.streak) + 1 : 0;
+      entry.bestStreak = Math.max(whole(entry.bestStreak), entry.streak);
+      entry.battleCooldownUntil =
+        at +
+        Math.round(
+          holoCooldownMs(BATTLE_COOLDOWN_MS, collection.getToken(tokenId)?.holo) *
+            bondRestFactor(care.bond)
+        );
+      xpByToken[tokenId] = 0;
+      if (won) {
+        const xpOffer = battleWinXpForBadges(badgeCount);
+        const before = publicProgress(tokenId, entry, at);
+        const levelResting = whole(entry.cooldownUntil) > at;
+        if (!levelResting && before.xp < MASTERY_XP[MASTERY_MAX - 1]) {
+          const levelsBefore = whole(entry.levelsGained);
+          entry.xp = before.xp + xpOffer;
+          let accepted = xpOffer;
+          if (before.level < MASTERY_MAX && levelsBefore < LEVELS_PER_COOLDOWN) {
+            const capLevel = Math.min(
+              MASTERY_MAX,
+              before.level + (LEVELS_PER_COOLDOWN - levelsBefore)
+            );
+            if (capLevel < MASTERY_MAX) {
+              const capXp = MASTERY_XP[capLevel - 1];
+              if (entry.xp > capXp) {
+                entry.xp = capXp;
+                accepted = Math.max(0, entry.xp - before.xp);
+              }
+            }
+          }
+          const after = publicProgress(tokenId, entry, at);
+          const levelUp = after.level > before.level;
+          entry.levelsGained = levelsBefore + Math.max(0, after.level - before.level);
+          if (levelUp) {
+            entry.chain = {
+              status: 'pending',
+              txId: null,
+              confirmedRound: null,
+              error: null,
+              at: iso,
+            };
+          }
+          xpByToken[tokenId] = accepted;
+        }
+      }
+      entry.updatedAt = iso;
+      if (!entry.chain || entry.chain.status !== 'pending') {
+        entry.chain = { status: 'pending', txId: null, confirmedRound: null, error: null, at: iso };
+      }
+      store.state.progress[key] = entry;
+      changedTokenIds.push(tokenId);
+    }
+
+    let seedAmount = 0;
+    if (mode === 'normal' || mode === 'weekly') {
+      if (won) seedAmount = battleWinSeedsForLevel(record.players[0].level);
+    } else if (mode === 'gauntlet') {
+      const base = battleWinSeedsForLevel(record.players[0].level);
+      const cleared = Math.min(GAUNTLET_STAGES, whole(record.stagesCleared));
+      for (let i = 0; i < cleared; i += 1) {
+        seedAmount += Math.round(base * (GAUNTLET_REWARD_MULT[i] || 1));
+      }
+    } else if (mode === 'squad') {
+      if (won) {
+        seedAmount = entered.reduce(
+          (sum, fighter) => sum + battleWinSeedsForLevel(fighter.level),
+          0
+        );
       }
     }
-    const chain = await syncChain(tokenId, baseUrl);
-    const progress = await entryFor(tokenId);
-    return { ...result, seedReward, progress, chain };
+    return { seedAmount, changedTokenIds, xpByToken };
+  }
+
+  /** Play one round action (attack, guard or move) in an active battle. */
+  async function actBattle({ address, battleId, action: rawAction, baseUrl }) {
+    const owner = String(address || '').trim();
+    const id = String(battleId || '');
+    const action = String(rawAction || '');
+    if (!['attack', 'guard', 'move'].includes(action)) {
+      throw new AppError(400, 'Battle action must be attack, guard or move.', 'BAD_ACTION');
+    }
+    const outcome = await store.withLock(async () => {
+      ensureProgress();
+      pruneBattles(now());
+      const at = now();
+      const record = store.state.battles[id];
+      if (!record) {
+        throw new AppError(404, 'This battle was not found. Start a new fight.', 'BATTLE_NOT_FOUND');
+      }
+      if (record.address !== owner) {
+        throw new AppError(403, 'This battle belongs to another wallet.', 'NOT_OWNER');
+      }
+      if (record.done) {
+        throw new AppError(409, 'This battle is already over.', 'BATTLE_DONE');
+      }
+      const activePlayer = record.players[record.playerIndex];
+      if (action === 'move' && activePlayer.moveUsed) {
+        throw new AppError(400, 'The Signature Move is already used in this fight.', 'MOVE_USED');
+      }
+      const beforeLines = record.log.length;
+      const activeEnemy = record.enemies[record.enemyIndex];
+      const before = {
+        playerHp: Math.max(0, activePlayer.hp),
+        enemyHp: Math.max(0, activeEnemy.hp),
+        playerTokenId: activePlayer.tokenId,
+        enemyTokenId: activeEnemy.tokenId,
+      };
+      let ended;
+      if (record.mode === 'daily') {
+        const seed = `toke-pals:daily:${record.day}`;
+        const source = seededRngState(seed, whole(record.rngCount));
+        ended = resolveRound(record, action, source.rng);
+        record.rngCount = whole(record.rngCount) + source.drawn();
+      } else {
+        ended = resolveRound(record, action, rng);
+      }
+      record.updatedAt = new Date(at).toISOString();
+      let final = null;
+      if (ended || record.done) {
+        record.done = true;
+        record.status = 'done';
+        final = settleBattleLocked(record, at);
+      }
+      store.state.battles[record.id] = record;
+      await store.save();
+      return { record, final, before, lines: record.log.slice(beforeLines) };
+    });
+
+    const { record, final, before, lines } = outcome;
+    let extras = {};
+    if (final) {
+      let seedReward = { amount: 0, balance: null, error: null };
+      if (final.seedAmount > 0) {
+        // One award can be at most 500 seeds, so a big gauntlet pays in parts.
+        const chunkSize = 500;
+        let left = final.seedAmount;
+        let awarded = 0;
+        let balance = null;
+        try {
+          if (!seeds) throw new Error('Seed rewards are not set up.');
+          while (left > 0) {
+            const chunk = Math.min(chunkSize, left);
+            const profile = await seeds.awardSeeds(owner, chunk);
+            awarded += chunk;
+            left -= chunk;
+            balance = profile.seeds;
+          }
+          seedReward = { amount: awarded, balance, error: null };
+        } catch (err) {
+          seedReward = {
+            amount: awarded,
+            balance,
+            error: err instanceof AppError ? err.message : friendlyNodeError(err),
+          };
+        }
+      }
+      const chains = {};
+      const progresses = {};
+      for (const tokenId of final.changedTokenIds) {
+        chains[tokenId] = await syncChain(tokenId, baseUrl);
+        progresses[tokenId] = await entryFor(tokenId);
+      }
+      const leadId = record.tokenIds[0];
+      extras = {
+        seedReward,
+        chain: chains[leadId] || null,
+        chains,
+        progress: progresses[leadId] || null,
+        progresses,
+        xp: final.xpByToken || {},
+        totalXp: Object.values(final.xpByToken || {}).reduce(
+          (sum, value) => sum + (Number(value) || 0),
+          0
+        ),
+      };
+    }
+    return { ...publicBattle(record), action, before, lines, ...extras };
+  }
+
+  /** Single-card quick fight, played to the end with Attack each round. */
+  async function fight({ address, tokenId: rawTokenId, baseUrl, mode: rawMode, arena: rawArena }) {
+    const wanted = String(rawMode || '');
+    const mode = BATTLE_MODE_KEYS.includes(wanted) ? wanted : 'normal';
+    const started = await startBattle({
+      address,
+      tokenId: rawTokenId,
+      mode,
+      arena: rawArena,
+      baseUrl,
+    });
+    let last = started;
+    let guard = 0;
+    while (!last.done && guard < 60) {
+      guard += 1;
+      last = await actBattle({
+        address,
+        battleId: started.battleId,
+        action: 'attack',
+        baseUrl,
+      });
+    }
+    const lead = last.players[0];
+    const enemy = last.enemies[0];
+    return {
+      battleId: started.battleId,
+      mode: 'real',
+      won: Boolean(last.won),
+      enemyLevel: enemy.level,
+      player: lead,
+      enemy,
+      finalHp: { player: lead.hp, enemy: enemy.hp },
+      log: last.log,
+      progress: last.progress,
+      seedReward: last.seedReward,
+      chain: last.chain,
+    };
+  }
+
+  /** This week's rival and the win table. */
+  async function weeklyState({ address: rawAddress } = {}) {
+    const at = now();
+    const rival = weeklyRivalFor(at);
+    const token = collection.getToken(rival.tokenId);
+    const arena = token.hangout;
+    const map = store.state.battleWeekly?.[rival.week.key] || {};
+    const top = Object.values(map)
+      .sort(
+        (a, b) =>
+          whole(b.wins) - whole(a.wins) ||
+          whole(b.bestHpPct) - whole(a.bestHpPct) ||
+          String(a.address).localeCompare(String(b.address))
+      )
+      .slice(0, 10)
+      .map((row, index) => ({
+        rank: index + 1,
+        wins: whole(row.wins),
+        bestHpPct: whole(row.bestHpPct),
+        address: row.address,
+      }));
+    const owner = String(rawAddress || '').trim();
+    const mine = owner && map[owner]
+      ? { wins: whole(map[owner].wins), bestHpPct: whole(map[owner].bestHpPct) }
+      : { wins: 0, bestHpPct: 0 };
+    return {
+      week: { key: rival.week.key, lockAt: new Date(rival.week.lockAt).toISOString() },
+      arena,
+      rival: publicFighter(buildBattleFighter(token, rival.level, { arena })),
+      mine,
+      top,
+    };
+  }
+
+  /** Today's puzzle: fighters, arena and the score table. */
+  async function dailyState({ address: rawAddress } = {}) {
+    const at = now();
+    const puzzle = dailyPuzzleFor(at);
+    const rivals = puzzle.tokenIds.map((tokenId) =>
+      publicFighter(
+        buildBattleFighter(collection.getToken(tokenId), puzzle.level, { arena: puzzle.arena })
+      )
+    );
+    const map = store.state.battleDaily?.[puzzle.day] || {};
+    const top = Object.values(map)
+      .sort(
+        (a, b) =>
+          whole(b.score) - whole(a.score) || String(a.address).localeCompare(String(b.address))
+      )
+      .slice(0, 10)
+      .map((row, index) => ({
+        rank: index + 1,
+        score: whole(row.score),
+        won: Boolean(row.bestWon),
+        address: row.address,
+      }));
+    const owner = String(rawAddress || '').trim();
+    const mine = owner && map[owner]
+      ? {
+          score: whole(map[owner].score),
+          rewarded: Boolean(map[owner].rewarded),
+          bestWon: Boolean(map[owner].bestWon),
+        }
+      : { score: 0, rewarded: false, bestWon: false };
+    return {
+      day: puzzle.day,
+      arena: puzzle.arena,
+      level: puzzle.level,
+      rivals,
+      reward: DAILY_PUZZLE_SEEDS,
+      mine,
+      top,
+    };
   }
 
   async function saveRun({ address, tokenId: rawTokenId, run: rawRun }) {
@@ -2077,7 +2498,11 @@ export function createBattleManager({
     addXp,
     care,
     podCare,
+    startBattle,
+    actBattle,
     fight,
+    weeklyState,
+    dailyState,
     saveRun,
     reportRunLost,
     retryChain,

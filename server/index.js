@@ -299,6 +299,48 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     );
   });
 
+  // Interactive battle: start a fight, then send one action per round.
+  app.post('/api/battle/start', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const baseUrl = requestBaseUrl(req, config, body.baseUrl);
+    res.json(
+      await battles.startBattle({
+        address: body.address,
+        tokenId: body.tokenId,
+        tokenIds: body.tokenIds,
+        mode: body.mode,
+        arena: body.arena,
+        baseUrl,
+      })
+    );
+  });
+
+  app.post('/api/battle/act', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const baseUrl = requestBaseUrl(req, config, body.baseUrl);
+    res.json(
+      await battles.actBattle({
+        address: body.address,
+        battleId: body.battleId,
+        action: body.action,
+        baseUrl,
+      })
+    );
+  });
+
+  // This week's rival and today's puzzle tables.
+  app.get('/api/battle/weekly', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await battles.weeklyState({ address: req.query.address }));
+  });
+
+  app.get('/api/battle/daily', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await battles.dailyState({ address: req.query.address }));
+  });
+
   // Care for an owned card: Poke, Treat or Pet.
   app.post('/api/care', async (req, res) => {
     res.set('Cache-Control', 'no-store');

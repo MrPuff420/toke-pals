@@ -23,6 +23,16 @@ import { createMinter, creditPodTreat, tokensFromAssetHoldings } from '../server
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createBattleManager, buildBattleFighter, simulateBattle } from '../server/battles.js';
+import {
+  BATTLE_WIN_XP,
+  DAILY_PUZZLE_LEVEL,
+  DAILY_PUZZLE_SEEDS,
+  GAUNTLET_STAGES,
+  WEEKLY_RIVAL_LEVEL,
+  battleWinXpForBadges,
+  bondRestFactor,
+  hangoutEdge,
+} from '../shared/battle.js';
 import { royalRngFor, simulateRoyal } from '../server/royal.js';
 import { createStore, createUpstashRemote } from '../server/store.js';
 import { PAL_SLUGS, SIGNATURE_MOVES, signatureMoveFor, stepPal } from '../src/flickPhysics.js';
@@ -1561,7 +1571,7 @@ try {
   assert.ok(sim.log.length > 0);
   pass('mastery cap 20, clamped on-chain level, and level-scaled AI battle stats');
 
-  // 15. AI battle server: wins give HSED, XP only comes from Sticker Fling
+  // 15. AI battle server: wins give HSED and a small XP bonus
   const battleStore = await createStore(path.join(tempDir, 'battle.json'));
   battleStore.state.assets['1'] = {
     token: 1,
@@ -1656,7 +1666,7 @@ try {
   assert.equal(firstBattleNote.properties.xp, 0);
   assert.equal(firstBattleNote.properties.level, 1);
 
-  // Token 6 beats AI token 211 with fixed RNG 0.5. Win gives HSED, still no XP.
+  // Token 6 beats AI token 211 with fixed RNG 0.5. Win gives HSED and a small XP bonus.
   const sentBeforeWin = sent.length;
   const realWin = await battle.fight({
     mode: 'real',
@@ -1667,7 +1677,7 @@ try {
   assert.equal(realWin.player.tokenId, 6);
   assert.equal(realWin.enemy.tokenId, 211);
   assert.equal(realWin.won, true);
-  assert.equal(realWin.progress.xp, 0, 'battle win grants no XP');
+  assert.equal(realWin.progress.xp, BATTLE_WIN_XP, 'battle win grants a small XP bonus');
   assert.equal(realWin.progress.level, 1, 'battle win does not raise the level');
   assert.equal(realWin.progress.wins, 1);
   assert.equal(realWin.progress.losses, 0);
@@ -1686,7 +1696,7 @@ try {
   assert.equal(winNote.properties.losses, 0);
   assert.equal(winNote.properties.streak, 1);
   assert.equal(winNote.properties.bestStreak, 1);
-  assert.equal(winNote.properties.xp, 0);
+  assert.equal(winNote.properties.xp, BATTLE_WIN_XP);
   assert.equal(winNote.properties.level, 1);
 
   // A higher-level card wins more HSED for the same win.
@@ -2923,6 +2933,366 @@ try {
   const podPaidCare = await royal.progressFor();
   assert.equal(podPaidCare.progress[String(podCard)].care.pod.seeds, 0, 'paid seeds leave the card bank');
   pass('pod nursery: card keeps capped bond and XP, pod Treat saves seeds for the first owner, one press per visitor per day, Pod Raised at 3 visitors');
+
+  // AI battle rounds: choices, guard, Signature Move, strain and hangout
+  // effects, care perks, gauntlet, squad, weekly rival, daily puzzle, practice.
+  assert.equal(BATTLE_WIN_XP, 10);
+  const crewOne = buildBattleFighter(collection.getToken(1), 1);
+  assert.equal(crewOne.role, 'Tank', 'the highest trait sets the battle role');
+  assert.equal(crewOne.roleFeeds, 'HP and defense');
+  assert.ok(crewOne.strainText.length > 0, 'each strain shows its effect');
+  assert.ok(crewOne.moveText.length > 0, 'each Signature Move shows its effect');
+  assert.equal(hangoutEdge('Couch Fort', 'Star Van'), 1.1, 'hangout ring bonus');
+  assert.equal(hangoutEdge('Star Van', 'Couch Fort'), 0.9, 'hangout ring weakness');
+  const homeFighter = buildBattleFighter(collection.getToken(1), 1, { arena: 'Couch Fort' });
+  assert.ok(homeFighter.homeBonus && homeFighter.maxHp > crewOne.maxHp, 'home hangout gives a small stat bonus');
+  assert.equal(bondRestFactor(0), 1);
+  assert.equal(bondRestFactor(50), 0.9);
+  assert.equal(bondRestFactor(200), 0.8);
+  assert.equal(battleWinXpForBadges(0), 10);
+  assert.equal(battleWinXpForBadges(1), 11);
+  assert.equal(battleWinXpForBadges(5), 12, 'badge XP bonus stays small');
+
+  const duelStore = await createStore(path.join(tempDir, 'duel.json'));
+  for (let id = 1; id <= 8; id += 1) {
+    duelStore.state.assets[String(id)] = {
+      token: id,
+      assetId: String(920000 + id),
+      metadataBase: PUBLIC,
+      assetUrl: `${PUBLIC}/a/${id}.png#i`,
+    };
+  }
+  const duelOwner = algosdk.generateAccount().addr.toString();
+  stubHoldings.set(
+    duelOwner,
+    [1, 3, 4, 5, 6].map((id) => ({ assetId: 920000 + id, amount: 1n }))
+  );
+  duelStore.state.progress['1'] = { xp: 0, wins: 0, losses: 0, battleCooldownUntil: 0 };
+  duelStore.state.progress['3'] = { xp: MASTERY_XP[9], wins: 0, losses: 0, battleCooldownUntil: 0 };
+  duelStore.state.progress['4'] = { xp: MASTERY_XP[19], wins: 0, losses: 0, battleCooldownUntil: 0 };
+  duelStore.state.progress['5'] = { xp: MASTERY_XP[9], wins: 0, losses: 0, battleCooldownUntil: 0 };
+  duelStore.state.progress['6'] = { xp: 0, wins: 0, losses: 0, battleCooldownUntil: 0 };
+  let duelNow = 1_900_000_000_000;
+  duelStore.state.care = {
+    '6': {
+      bond: 50,
+      used: { poke: true, treat: true, pet: true },
+      badges: { care: { at: new Date(duelNow).toISOString() } },
+      day: null,
+      dayPoints: 0,
+      dayActions: {},
+      daySeeds: 0,
+      dayXp: 0,
+      cooldownUntil: 0,
+      pod: { bond: 0, xp: 0, visitors: {}, supported: {} },
+    },
+  };
+  await duelStore.save();
+  const duelSeeds = createSeedKeeper({
+    store: duelStore,
+    algod: stubAlgod,
+    network: config.network,
+    treasury,
+    assetId: 781911512,
+    threshold: 1000,
+  });
+  const duel = createBattleManager({
+    store: duelStore,
+    collection,
+    algod: stubAlgod,
+    treasury,
+    config: { publicBaseUrl: PUBLIC },
+    network: config.network,
+    seeds: duelSeeds,
+    now: () => duelNow,
+    rng: () => 0.5,
+  });
+  // A simple player: use the Signature Move when under 60% HP, else Attack.
+  const playOut = async (started, actions = []) => {
+    let last = started;
+    let index = 0;
+    let guard = 0;
+    while (!last.done && guard < 200) {
+      guard += 1;
+      let action = actions[index];
+      index += 1;
+      if (!action) {
+        const lead = last.players?.[last.playerIndex ?? 0];
+        action = lead && lead.moveKey && !lead.moveUsed && lead.hp < lead.maxHp * 0.6 ? 'move' : 'attack';
+      }
+      last = await duel.actBattle({
+        address: duelOwner,
+        battleId: started.battleId,
+        action,
+        baseUrl: PUBLIC,
+      });
+    }
+    return last;
+  };
+
+  // Practice: no rest, no HSED, no XP. Guard halves the next hit. Move works once.
+  const practiceStart = await duel.startBattle({
+    address: duelOwner,
+    mode: 'practice',
+    tokenId: 1,
+    arena: 'Couch Fort',
+  });
+  assert.equal(practiceStart.mode, 'practice');
+  assert.equal(practiceStart.arena, 'Couch Fort');
+  assert.ok(practiceStart.turnNote.length > 0, 'turn order is shown before the fight');
+  assert.equal(practiceStart.players[0].role, 'Tank');
+  assert.equal(practiceStart.enemies[0].tokenId, 211);
+  assert.equal(
+    practiceStart.players[0].maxHp,
+    buildBattleFighter(collection.getToken(1), 1, { arena: 'Couch Fort' }).maxHp,
+    'care never changes battle power'
+  );
+  await assert.rejects(
+    () =>
+      duel.actBattle({
+        address: algosdk.generateAccount().addr.toString(),
+        battleId: practiceStart.battleId,
+        action: 'attack',
+      }),
+    (err) => err.code === 'NOT_OWNER'
+  );
+  await assert.rejects(
+    () =>
+      duel.actBattle({
+        address: duelOwner,
+        battleId: practiceStart.battleId,
+        action: 'dance',
+      }),
+    (err) => err.code === 'BAD_ACTION'
+  );
+  const practiceFresh = await duel.startBattle({
+    address: duelOwner,
+    mode: 'practice',
+    tokenId: 1,
+    arena: 'Couch Fort',
+  });
+  await assert.rejects(
+    () =>
+      duel.actBattle({
+        address: duelOwner,
+        battleId: practiceStart.battleId,
+        action: 'attack',
+      }),
+    (err) => err.code === 'BATTLE_NOT_FOUND',
+    'a new fight drops the old unfinished one'
+  );
+  const guardRound = await duel.actBattle({
+    address: duelOwner,
+    battleId: practiceFresh.battleId,
+    action: 'guard',
+    baseUrl: PUBLIC,
+  });
+  assert.equal(guardRound.done, false);
+  assert.ok(guardRound.lines.some((line) => /guards\./.test(line.text)), 'guard is logged');
+  assert.ok(
+    guardRound.lines.some((line) => /guard: half damage/.test(line.text)),
+    'guard halves the next hit'
+  );
+  assert.ok(
+    guardRound.players[0].hp > practiceFresh.players[0].maxHp - 9,
+    'a guarded hit deals less than a full hit'
+  );
+  const moveRound = await duel.actBattle({
+    address: duelOwner,
+    battleId: practiceFresh.battleId,
+    action: 'move',
+    baseUrl: PUBLIC,
+  });
+  assert.ok(
+    moveRound.lines.some((line) => /Frost Nap/.test(line.text) && /heals/.test(line.text)),
+    'the Signature Move is active'
+  );
+  assert.equal(moveRound.players[0].moveUsed, true);
+  await assert.rejects(
+    () =>
+      duel.actBattle({
+        address: duelOwner,
+        battleId: practiceFresh.battleId,
+        action: 'move',
+        baseUrl: PUBLIC,
+      }),
+    (err) => err.code === 'MOVE_USED'
+  );
+  const practiceEnd = await playOut(moveRound);
+  assert.equal(practiceEnd.done, true);
+  assert.ok(practiceEnd.reason.length > 0, 'the result gives a reason');
+  assert.equal(practiceEnd.seedReward.amount, 0, 'practice pays no HSED');
+  assert.equal(practiceEnd.chain, null, 'practice writes no chain update');
+  assert.equal(duelStore.state.progress['1'].battleCooldownUntil || 0, 0, 'practice starts no rest');
+  assert.equal(duelStore.state.progress['1'].wins || 0, 0, 'practice changes no record');
+  assert.ok(practiceEnd.log.length > 0);
+  pass('AI battle rounds: stat roles, turn order, Guard, one-use Signature Move, practice pays nothing');
+
+  // Normal fight: win pays HSED and small XP; bond shortens rest; badges show.
+  duelNow += 1;
+  const normalStart = await duel.startBattle({
+    address: duelOwner,
+    mode: 'normal',
+    tokenId: 6,
+    arena: 'Couch Fort',
+  });
+  const normalEnd = await playOut(normalStart);
+  assert.equal(normalEnd.done, true);
+  assert.equal(normalEnd.won, true, 'the home arena card wins the fixed test fight');
+  assert.equal(normalEnd.seedReward.amount, 10, 'a Lv 1 win pays 10 HSED');
+  assert.equal(normalEnd.progress.xp, 11, 'Care Pal badge adds +10% battle win XP');
+  assert.deepEqual(normalEnd.players[0].badges, ['Care Pal'], 'badges show next to the fighter');
+  assert.equal(
+    normalEnd.progress.battleCooldownRemainingMs,
+    Math.round(BATTLE_COOLDOWN_MS * 0.9),
+    'bond 50 shortens the rest by 10%'
+  );
+  assert.equal(
+    normalEnd.players[0].attack,
+    buildBattleFighter(collection.getToken(6), 1, { arena: 'Couch Fort' }).attack,
+    'care does not change battle power'
+  );
+  assert.equal(normalEnd.chain.status, 'confirmed');
+  await assert.rejects(
+    () =>
+      duel.actBattle({
+        address: duelOwner,
+        battleId: normalStart.battleId,
+        action: 'attack',
+        baseUrl: PUBLIC,
+      }),
+    (err) => err.code === 'BATTLE_DONE'
+  );
+  pass('AI battle win: HSED reward, small XP with badge bonus, bond rest perk, chain update');
+
+  // Gauntlet: 3 rivals in a row, HP carries over, rewards grow per cleared rival.
+  duelStore.state.progress['6'] = {
+    ...duelStore.state.progress['6'],
+    xp: MASTERY_XP[18],
+    levelsGained: 0,
+    battleCooldownUntil: 0,
+  };
+  await duelStore.save();
+  const gauntletStart = await duel.startBattle({
+    address: duelOwner,
+    mode: 'gauntlet',
+    tokenId: 6,
+    arena: 'Couch Fort',
+  });
+  assert.equal(gauntletStart.stage.total, GAUNTLET_STAGES);
+  assert.equal(gauntletStart.enemies.length, GAUNTLET_STAGES);
+  const gauntletEnd = await playOut(gauntletStart);
+  assert.equal(gauntletEnd.done, true);
+  assert.equal(gauntletEnd.won, true, 'a Lv 19 card clears the gauntlet');
+  assert.equal(gauntletEnd.stagesCleared, GAUNTLET_STAGES);
+  const lv19Win = battleWinSeedsForLevel(19);
+  assert.equal(
+    gauntletEnd.seedReward.amount,
+    lv19Win + Math.round(lv19Win * 1.5) + lv19Win * 2,
+    'gauntlet rewards grow per cleared rival'
+  );
+  assert.equal(gauntletEnd.progress.xp, MASTERY_XP[18] + 11);
+  assert.equal(gauntletEnd.chain.status, 'confirmed');
+  pass('gauntlet: 3 rivals in a row, HP carries over, rewards grow 1x, 1.5x and 2x');
+
+  // Weekly rival: one fixed rival for everyone this week, wins on a table.
+  duelStore.state.progress['6'] = { ...duelStore.state.progress['6'], battleCooldownUntil: 0 };
+  await duelStore.save();
+  const weeklyInfo = await duel.weeklyState({ address: duelOwner });
+  assert.equal(weeklyInfo.rival.level, WEEKLY_RIVAL_LEVEL);
+  assert.equal(weeklyInfo.arena, weeklyInfo.rival.hangout, 'the rival fights at home');
+  const weeklyStart = await duel.startBattle({ address: duelOwner, mode: 'weekly', tokenId: 6 });
+  assert.equal(weeklyStart.enemies[0].tokenId, weeklyInfo.rival.tokenId);
+  assert.equal(weeklyStart.arena, weeklyInfo.arena);
+  const weeklyEnd = await playOut(weeklyStart);
+  assert.equal(weeklyEnd.done, true);
+  assert.equal(weeklyEnd.won, true, 'the Lv 19 card beats the weekly rival');
+  assert.equal(weeklyEnd.seedReward.amount, battleWinSeedsForLevel(19));
+  const weeklyAfter = await duel.weeklyState({ address: duelOwner });
+  assert.equal(weeklyAfter.mine.wins, 1, 'the weekly table counts wins');
+  assert.equal(weeklyAfter.top[0].address, duelOwner);
+  pass('weekly rival: one strong rival for the week, win pays HSED, wins on a table');
+
+  // Squad: pick 3 cards, fight in order, each entered card rests.
+  duelStore.state.progress['1'] = {
+    ...duelStore.state.progress['1'],
+    xp: MASTERY_XP[9],
+    battleCooldownUntil: 0,
+  };
+  await duelStore.save();
+  duelNow += 1;
+  const squadStart = await duel.startBattle({
+    address: duelOwner,
+    mode: 'squad',
+    tokenIds: [1, 3, 5],
+    arena: 'Couch Fort',
+  });
+  assert.equal(squadStart.players.length, 3);
+  assert.equal(squadStart.enemies.length, 3);
+  assert.deepEqual(squadStart.players.map((fighter) => fighter.tokenId), [1, 3, 5]);
+  await assert.rejects(
+    () => duel.startBattle({ address: duelOwner, mode: 'squad', tokenIds: [1, 3], arena: 'Couch Fort' }),
+    (err) => err.code === 'BAD_SQUAD'
+  );
+  const squadEnd = await playOut(squadStart);
+  assert.equal(squadEnd.done, true);
+  assert.equal(squadEnd.won, true, 'the Lv 10 squad wins its test battle');
+  const entered = squadEnd.players.filter((fighter) => fighter.entered);
+  assert.ok(entered.length >= 1);
+  assert.equal(
+    squadEnd.seedReward.amount,
+    entered.reduce((sum, fighter) => sum + battleWinSeedsForLevel(fighter.level), 0),
+    'each entered card pays its own win reward'
+  );
+  for (const fighter of squadEnd.players) {
+    const id = String(fighter.tokenId);
+    const cooling = (duelStore.state.progress[id]?.battleCooldownUntil || 0) > duelNow;
+    assert.equal(cooling, fighter.entered, `card ${id} rests only when it fought`);
+  }
+  pass('squad battle: 3 cards fight in order, entered cards rest and pay their win reward');
+
+  // Daily puzzle: same 3 rivals, arena and rolls for all players; score table;
+  // first win each UTC day pays HSED and never changes the card record.
+  const dailyInfo = await duel.dailyState({ address: duelOwner });
+  const dailyInfoAgain = await duel.dailyState({});
+  assert.deepEqual(
+    dailyInfo.rivals.map((rival) => rival.tokenId),
+    dailyInfoAgain.rivals.map((rival) => rival.tokenId),
+    'the daily puzzle uses the same rivals for everyone'
+  );
+  assert.equal(dailyInfo.level, DAILY_PUZZLE_LEVEL);
+  const beforeDaily = JSON.stringify(duelStore.state.progress['4']);
+  duelNow += 1;
+  const dailyStart = await duel.startBattle({
+    address: duelOwner,
+    mode: 'daily',
+    tokenId: 4,
+  });
+  assert.equal(dailyStart.arena, dailyInfo.arena);
+  assert.equal(dailyStart.enemies.length, 3);
+  assert.deepEqual(
+    dailyStart.enemies.map((fighter) => fighter.tokenId),
+    dailyInfo.rivals.map((rival) => rival.tokenId)
+  );
+  assert.ok(dailyStart.enemies.every((fighter) => fighter.level === DAILY_PUZZLE_LEVEL));
+  const dailyEnd = await playOut(dailyStart);
+  assert.equal(dailyEnd.done, true);
+  assert.equal(dailyEnd.won, true, 'the Lv 20 card clears the daily puzzle');
+  assert.equal(dailyEnd.seedReward.amount, DAILY_PUZZLE_SEEDS, 'first daily win pays HSED');
+  assert.equal(JSON.stringify(duelStore.state.progress['4']), beforeDaily, 'daily puzzle keeps the card record and rest unchanged');
+  assert.equal(dailyEnd.chain, null, 'daily puzzle writes no chain update');
+  const dailyAfter = await duel.dailyState({ address: duelOwner });
+  const expectedDailyScore =
+    dailyEnd.stagesCleared * 100 +
+    Math.round((dailyEnd.players[0].hp / dailyEnd.players[0].maxHp) * 100);
+  assert.equal(dailyAfter.mine.score, expectedDailyScore, 'score is rivals beaten x 100 plus HP left %');
+  assert.equal(dailyAfter.mine.rewarded, true);
+  assert.equal(dailyAfter.top[0].address, duelOwner);
+  const dailyRepeat = await duel.startBattle({ address: duelOwner, mode: 'daily', tokenId: 4 });
+  const dailyRepeatEnd = await playOut(dailyRepeat);
+  assert.equal(dailyRepeatEnd.won, true, 'the same puzzle gives the same rolls');
+  assert.equal(dailyRepeatEnd.seedReward.amount, 0, 'the daily HSED prize pays once per UTC day');
+  pass('daily puzzle: same rivals and rolls for all, score table, one HSED prize per UTC day, no rest');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.
   let quotaHits = 0;
