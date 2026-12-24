@@ -21,6 +21,7 @@ import { createMinter } from './mint.js';
 import { createBattleManager, BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL } from './battles.js';
 import { createSeedKeeper } from './seeds.js';
 import { createStore, createUpstashRemote } from './store.js';
+import { createDiscordNotifier, runDiscordSchedule, DISCORD_SCHEDULE_MS } from './discord.js';
 
 // A buyer pays the price, locks 0.1 ALGO as the NFT min balance, and pays
 // 0.002 ALGO in network fees for the payment and the opt-in.
@@ -689,6 +690,10 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
   const remote = url && token ? createUpstashRemote({ url, token, key }) : null;
   const store = await createStore(config.dataFile, { remote });
   const treasury = accountFromMnemonic(config.treasuryMnemonic);
+  const notifier = createDiscordNotifier({
+    webhookUrl: config.discordWebhookUrl,
+    baseUrl: config.publicBaseUrl,
+  });
   const minter = createMinter({
     store,
     collection,
@@ -696,6 +701,7 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     algod,
     treasury,
     salePriceMicroAlgos: config.salePriceMicroAlgos,
+    notifier,
   });
   const seeds = createSeedKeeper({
     store,
@@ -717,9 +723,10 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     network: config.network,
     seeds,
     indexer,
+    notifier,
   });
   const app = createApp({ config, collection, minter, algod, seeds, battles, store });
-  return { config, collection, algod, store, minter, seeds, battles, app, treasury };
+  return { config, collection, algod, store, minter, seeds, battles, app, treasury, notifier };
 }
 
 function loadDotEnvIfPresent() {
@@ -733,7 +740,7 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv
 if (isMain) {
   loadDotEnvIfPresent();
   const runtime = await buildRuntime();
-  const { config, app, store, minter, treasury, collection, battles } = runtime;
+  const { config, app, store, minter, treasury, collection, battles, notifier } = runtime;
   app.listen(config.port, '0.0.0.0', () => {
     console.log(`Toke Pals minter running at http://localhost:${config.port}`);
     console.log(`Network: ${config.network.label} (${config.network.algodServer})`);
@@ -754,4 +761,21 @@ if (isMain) {
       console.warn('[royal] startup finalize failed:', err?.message || err);
     }
   });
+  // Discord news posts that depend on the clock: daily sale recap and the
+  // Monday leaderboard. Skipped when DISCORD_WEBHOOK_URL is not set.
+  if (notifier.enabled) {
+    const runSchedule = () =>
+      runDiscordSchedule({
+        store,
+        battles,
+        notifier,
+        total: collection.total,
+      }).catch((err) => {
+        if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
+          console.warn('[discord] schedule failed:', err?.message || err);
+        }
+      });
+    runSchedule();
+    setInterval(runSchedule, DISCORD_SCHEDULE_MS);
+  }
 }

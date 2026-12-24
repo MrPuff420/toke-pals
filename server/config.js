@@ -166,6 +166,8 @@ export function loadConfig(env = process.env) {
       indexerFallbacks: cleanUrl(env.INDEXER_SERVER) ? [] : base.indexerFallbacks,
     },
     publicBaseUrl: cleanUrl(env.PUBLIC_BASE_URL),
+    // Discord webhook for game news posts. Empty or invalid means no posts.
+    discordWebhookUrl: cleanEnvValue(env.DISCORD_WEBHOOK_URL),
     treasuryMnemonic: String(env.TREASURY_MNEMONIC || '').trim(),
     salePriceMicroAlgos: parsePrice(env.SALE_PRICE_MICRO_ALGOS),
     // Seed token: 1 game seed = 1 seed token. A withdrawal needs at least

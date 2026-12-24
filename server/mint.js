@@ -72,6 +72,7 @@ export function createMinter({
   algod,
   treasury = null,
   salePriceMicroAlgos = SALE_BASE_PRICE_MICRO_ALGOS, // first-group base price
+  notifier = null,
   now = () => Date.now(),
 }) {
   /**
@@ -126,6 +127,22 @@ export function createMinter({
     };
     record.podTreatSeeds = creditPodTreat(store, record, now());
     store.state.mints.real.push(record);
+    if (notifier) {
+      const sold = store.state.mints.real.length;
+      const total = collection.total;
+      const token = collection.getToken(attempt.token);
+      notifier.adopted(store.state, { token, record, sold, total });
+      const info = salePriceInfo(sold, total, salePriceMicroAlgos);
+      if (info.sold < total && info.sold % info.groupSize === 0 && info.priceAlgo > 0) {
+        notifier.priceStep(store.state, {
+          sold: info.sold,
+          total,
+          groupSize: info.groupSize,
+          leftAtPrice: info.leftAtPrice,
+          priceAlgo: info.priceAlgo,
+        });
+      }
+    }
     return record;
   }
 
@@ -251,7 +268,10 @@ export function createMinter({
 
   async function getState() {
     return store.withLock(async () => {
-      if (await cleanup()) await store.save();
+      if (await cleanup()) {
+        await store.save();
+        if (notifier) notifier.flush();
+      }
       return snapshot();
     });
   }
@@ -313,7 +333,10 @@ export function createMinter({
     }
 
     return store.withLock(async () => {
-      if (await cleanup()) await store.save();
+      if (await cleanup()) {
+        await store.save();
+        if (notifier) notifier.flush();
+      }
 
       const active = activeAttempt();
       if (active) {
@@ -426,7 +449,10 @@ export function createMinter({
     let attempt;
 
     await store.withLock(async () => {
-      if (await cleanup()) await store.save();
+      if (await cleanup()) {
+        await store.save();
+        if (notifier) notifier.flush();
+      }
       attempt = store.state.attempts[id];
       if (!attempt) {
         throw new AppError(404, 'This purchase was not found or has expired. Start again.', 'ATTEMPT_NOT_FOUND');
@@ -500,6 +526,7 @@ export function createMinter({
         if (current) {
           const record = recordSale(current, confirmedRound);
           await store.save();
+          if (notifier) notifier.flush();
           return { minted: record, state: snapshot(), podTreatSeeds: Number(record.podTreatSeeds) || 0 };
         }
         const existing = store.state.mints.real.find(
@@ -544,7 +571,10 @@ export function createMinter({
   async function cancel({ attemptId }) {
     const id = String(attemptId || '');
     return store.withLock(async () => {
-      if (await cleanup()) await store.save();
+      if (await cleanup()) {
+        await store.save();
+        if (notifier) notifier.flush();
+      }
       const attempt = store.state.attempts[id];
       if (!attempt) return { cancelled: false };
       if (attempt.status !== 'pending') {

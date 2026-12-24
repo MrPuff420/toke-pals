@@ -396,6 +396,7 @@ export function createBattleManager({
   network = null,
   seeds = null,
   indexer = null,
+  notifier = null,
   now = () => Date.now(),
   rng = () => crypto.randomInt(0, 1_000_000) / 1_000_000,
   royalRng = null,
@@ -1302,6 +1303,7 @@ export function createBattleManager({
           { retryAfterSeconds: Math.ceil(remaining / 1000), cooldownUntil }
         );
       }
+      const pointsBefore = whole(care.dayPoints);
       const firstToday = !care.dayActions[action];
       const bonusOffer = firstToday ? CARE_BOND_BONUS[action] : 0;
       const bondLeft = Math.max(0, CARE_DAILY_BOND_CAP - whole(care.dayPoints));
@@ -1393,7 +1395,17 @@ export function createBattleManager({
       care.daySeeds = whole(care.daySeeds) + seedsAwarded;
       care.dayXp = whole(care.dayXp) + xpAwarded;
       care.updatedAt = iso;
+      if (notifier && pointsBefore < CARE_DAILY_BOND_CAP && whole(care.dayPoints) >= CARE_DAILY_BOND_CAP) {
+        notifier.bondCap(store.state, {
+          token: collection.getToken(tokenId),
+          tokenId,
+          bond: whole(care.bond),
+          dayCap: CARE_DAILY_BOND_CAP,
+          day,
+        });
+      }
       await store.save();
+      if (notifier) notifier.flush();
 
       return {
         at,
@@ -1509,6 +1521,7 @@ export function createBattleManager({
       const podBondLeft = Math.max(0, CARE_POD_BOND_CAP - whole(pod.bond));
       const podXpLeft = Math.max(0, CARE_POD_XP_CAP - whole(pod.xp));
       const podSeedsLeft = Math.max(0, CARE_POD_SEEDS_CAP - whole(pod.seeds));
+      const podSeedsBefore = whole(pod.seeds);
       const dayLeft = Math.max(0, CARE_DAILY_BOND_CAP - whole(care.dayPoints));
       const bondGained = Math.min(CARE_BOND[action], podBondLeft, dayLeft);
       const xpOffer = action === 'poke' ? Math.min(CARE_DAILY_XP.poke, podXpLeft) : 0;
@@ -1553,7 +1566,15 @@ export function createBattleManager({
       care.daySeeds = whole(care.daySeeds) + seedsBanked;
       care.dayXp = whole(care.dayXp) + xpAwarded;
       care.updatedAt = iso;
+      if (notifier && podSeedsBefore < CARE_POD_SEEDS_CAP && whole(pod.seeds) >= CARE_POD_SEEDS_CAP) {
+        notifier.podSeeds(store.state, {
+          token: collection.getToken(tokenId),
+          tokenId,
+          seeds: whole(pod.seeds),
+        });
+      }
       await store.save();
+      if (notifier) notifier.flush();
 
       return {
         xpAwarded,
@@ -1713,8 +1734,10 @@ export function createBattleManager({
         .filter((key) => store.state.royal.weeks[key]?.result)
         .sort();
       while (resolvedKeys.length > 52) delete store.state.royal.weeks[resolvedKeys.shift()];
+      if (notifier && !result.void) notifier.royalWinner(store.state, { weekKey, result });
       await store.save();
     });
+    if (notifier) notifier.flush();
     return true;
   }
 

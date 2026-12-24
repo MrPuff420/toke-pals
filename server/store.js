@@ -13,6 +13,7 @@ const EMPTY_STATE = () => ({
   seedAwards: {},
   progress: {},
   royal: { weeks: {} },
+  discord: { posted: {} },
 });
 
 function repairState(raw) {
@@ -33,6 +34,8 @@ function repairState(raw) {
   state.progress ||= {};
   state.royal ||= { weeks: {} };
   state.royal.weeks ||= {};
+  if (!state.discord || typeof state.discord !== 'object') state.discord = { posted: {} };
+  if (!state.discord.posted || typeof state.discord.posted !== 'object') state.discord.posted = {};
   for (const key of Object.keys(state.attempts)) {
     if (state.attempts[key]?.mode === 'demo') delete state.attempts[key];
   }
