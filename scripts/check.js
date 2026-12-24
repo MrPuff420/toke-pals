@@ -44,7 +44,6 @@ const buyer = buyerAccount.addr.toString();
 const cleanEnv = {
   ALGORAND_NETWORK: 'testnet',
   PUBLIC_BASE_URL: PUBLIC,
-  DEMO_ENABLED: 'true',
   UPSTASH_REDIS_REST_URL: '',
   UPSTASH_REDIS_REST_TOKEN: '',
   TREASURY_MNEMONIC: mnemonic,
@@ -142,6 +141,7 @@ try {
   const configRes = await call('GET', '/api/config');
   assert.equal(configRes.status, 200);
   assert.equal(configRes.json.total, 420);
+  assert.equal('demoEnabled' in configRes.json, false, 'demo mode is removed from config');
   assert.equal(configRes.json.network.key, 'testnet');
   assert.equal(configRes.json.mintCostMicroAlgos, String(PRICE));
   assert.equal(configRes.json.requiredSpendableMicroAlgos, String(PRICE + 100000 + 2000));
@@ -720,7 +720,6 @@ try {
     collection,
     network: config.network,
     algod: stubAlgod,
-    demoEnabled: true,
     treasury,
     salePriceMicroAlgos: PRICE,
   });
@@ -978,7 +977,6 @@ try {
     collection,
     network: config.network,
     algod: stubAlgod,
-    demoEnabled: true,
     treasury,
     salePriceMicroAlgos: PRICE,
   });
@@ -1031,7 +1029,6 @@ try {
     collection,
     network: config.network,
     algod: stubAlgod,
-    demoEnabled: true,
     treasury,
     salePriceMicroAlgos: PRICE,
   });
@@ -1081,7 +1078,6 @@ try {
     collection,
     network: config.network,
     algod: stubAlgod,
-    demoEnabled: false,
   });
   assert.equal(noTreasuryMinter.saleInfo().ready, false);
   assert.equal(noTreasuryMinter.saleInfo().treasuryAddress, null);
@@ -1095,7 +1091,6 @@ try {
     collection,
     network: config.network,
     algod: stubAlgod,
-    demoEnabled: false,
     treasury,
   });
   assert.equal(noMintMinter.saleInfo().ready, false);
@@ -1193,56 +1188,20 @@ try {
   assert.ok(BigInt(accountRes.json.spendableMicroAlgos) >= 0n);
   pass('wallet address validation and balance endpoint');
 
-  // 8. demo ledger: single lock, random draw, full 420 cap, reset
+  // 8. demo mode is removed: no demo route, and demo requests need a wallet
   const demoPrep = await call('POST', '/api/mint/prepare', { mode: 'demo' });
-  assert.equal(demoPrep.status, 200);
-  const firstDrawn = demoPrep.json.token;
-  assert.ok(Number.isInteger(firstDrawn) && firstDrawn >= 1 && firstDrawn <= 420, 'random token id in range');
-  assert.equal(demoPrep.json.txn, null);
-  assert.equal(demoPrep.json.txns, null);
-  assert.equal(demoPrep.json.metadataUrl, `${PUBLIC}/a/${firstDrawn}.png#i`);
-  const demoBlocked = await call('POST', '/api/mint/prepare', { mode: 'demo' });
-  assert.equal(demoBlocked.status, 409);
-  assert.equal(demoBlocked.json.error.code, 'MINT_IN_PROGRESS');
-  const demoFirst = await call('POST', '/api/mint/submit', { mode: 'demo', attemptId: demoPrep.json.attemptId });
-  assert.equal(demoFirst.status, 200);
-  assert.equal(demoFirst.json.minted.token, firstDrawn);
-  assert.equal(demoFirst.json.minted.mode, 'demo');
-  assert.equal(demoFirst.json.state.minted, 1);
-  assert.equal(demoFirst.json.state.remaining, 419);
-  const afterDemo = await call('GET', '/api/state?mode=real');
-  assert.equal(afterDemo.json.minted, 0, 'demo adoption does not change the real ledger');
-  pass('demo flow: prepare, lock, submit, separate real ledger');
-
-  const drawOrder = [firstDrawn];
-  const seen = new Set(drawOrder);
-  for (let i = 2; i <= 420; i += 1) {
-    const p = await minter.prepare({ mode: 'demo', baseUrl: PUBLIC });
-    assert.ok(!seen.has(p.token), `draw ${i} is a token that is still in the box`);
-    seen.add(p.token);
-    drawOrder.push(p.token);
-    const s = await minter.submit({ mode: 'demo', attemptId: p.attemptId });
-    assert.equal(s.minted.token, p.token);
-  }
-  assert.equal(seen.size, 420, 'every token id 1..420 drawn exactly once');
-  for (let id = 1; id <= 420; id += 1) assert.ok(seen.has(id));
-  const inOrder = drawOrder.filter((id, index) => id === index + 1).length;
-  assert.ok(inOrder < 60, `draws are not in order (${inOrder}/420 landed in their sequential spot)`);
-  const full = await call('GET', '/api/state?mode=demo');
-  assert.equal(full.json.minted, 420);
-  assert.equal(full.json.remaining, 0);
-  assert.equal(full.json.soldOut, true);
-  const configAfterDemo = await call('GET', '/api/config');
-  assert.equal(configAfterDemo.json.sale.sold, 0, 'demo sales do not move the real price');
-  assert.equal(configAfterDemo.json.sale.priceMicroAlgos, PRICE);
-  const over = await call('POST', '/api/mint/prepare', { mode: 'demo' });
-  assert.equal(over.status, 409);
-  assert.equal(over.json.error.code, 'SOLD_OUT');
-  const reset = await call('POST', '/api/demo/reset');
-  assert.equal(reset.status, 200);
-  assert.equal(reset.json.state.minted, 0);
-  assert.equal(reset.json.state.remaining, 420);
-  pass('420 cap enforced (421st draw is SOLD_OUT), draws are random without repeats, demo resets');
+  assert.equal(demoPrep.status, 400);
+  assert.equal(demoPrep.json.error.code, 'BAD_ADDRESS');
+  assert.equal((await call('POST', '/api/demo/reset')).status, 404);
+  const demoState = await call('GET', '/api/state?mode=demo');
+  assert.equal(demoState.status, 200);
+  assert.equal(demoState.json.minted, 0, 'state always comes from the real ledger');
+  assert.equal(demoState.json.mode, 'real');
+  assert.equal('demo' in demoState.json.mints, false, 'no demo box in state');
+  const demoBoard = await call('GET', '/api/leaderboard?mode=demo');
+  assert.equal(demoBoard.status, 200);
+  assert.equal(demoBoard.json.mode, 'real', 'leaderboard is real only');
+  pass('demo mode is removed: no demo reset route, demo mints need a wallet, state and leaderboard are real only');
 
   // 9. client-supplied public origin when PUBLIC_BASE_URL is not set (reverse proxy case)
   const proxyRuntime = await buildRuntime({
@@ -1352,7 +1311,6 @@ try {
     collection,
     network: config.network,
     algod: stubAlgod,
-    demoEnabled: true,
     treasury,
     salePriceMicroAlgos: PRICE,
   });
@@ -1400,7 +1358,6 @@ try {
     collection,
     network: config.network,
     algod: stubAlgod,
-    demoEnabled: true,
     treasury,
     salePriceMicroAlgos: PRICE,
   });
@@ -1410,15 +1367,19 @@ try {
   const retryDraw = await restartedMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
   assert.equal(retryDraw.token, 43, 'restart keeps the sold pal out of the draw');
   assert.equal((await restartedMinter.cancel({ mode: 'real', attemptId: retryDraw.attemptId })).cancelled, true);
-  // One failed online write is retried and the demo adoption still completes.
+  // One failed online write is retried and the sale still completes.
   failNextSet = true;
   const callsBefore = redisCalls;
-  const retryDemo = await restartedMinter.prepare({ mode: 'demo', baseUrl: PUBLIC });
-  const retryDone = await restartedMinter.submit({ mode: 'demo', attemptId: retryDemo.attemptId });
-  assert.equal(retryDone.state.minted, 1);
+  const retryPrep = await restartedMinter.prepare({ address: buyer, baseUrl: PUBLIC });
+  assert.equal(retryPrep.token, 43, 'the unsold pal is drawn again');
+  const retryDone = await restartedMinter.submit({
+    attemptId: retryPrep.attemptId,
+    signedTxns: signFor(buyerAccount, retryPrep.txns),
+  });
+  assert.equal(retryDone.state.minted, 2);
   assert.ok(redisCalls >= callsBefore + 3, 'a failed online save is retried');
   const lastSaved = JSON.parse(fakeRedis.get('toke-pals:ledger'));
-  assert.equal(lastSaved.mints.demo.length, 1, 'final state reached the online store');
+  assert.equal(lastSaved.mints.real.length, 2, 'final state reached the online store');
   // An operator tool (mint_all.js) adds a pal to the online ledger; the
   // running server sees it on its next locked call and does not overwrite it.
   const externalLedger = JSON.parse(fakeRedis.get('toke-pals:ledger'));
@@ -1569,7 +1530,6 @@ try {
     metadataBase: PUBLIC,
     assetUrl: `${PUBLIC}/a/4.png#i`,
   };
-  battleStore.state.mints.demo.push({ token: 2 });
   await battleStore.save();
   const battleHolder = algosdk.generateAccount().addr.toString();
   stubHoldings.set(battleHolder, [
@@ -1586,6 +1546,14 @@ try {
     threshold: 100,
   });
   let battleNow = 1_800_000_000_000;
+  const indexerHolders = new Map();
+  const indexerFail = new Set();
+  const stubIndexer = {
+    getAssetHolder: async (assetId) => {
+      if (indexerFail.has(String(assetId))) throw new Error('indexer unavailable');
+      return indexerHolders.get(String(assetId)) || null;
+    },
+  };
   const battle = createBattleManager({
     store: battleStore,
     collection,
@@ -1594,6 +1562,7 @@ try {
     config: { publicBaseUrl: PUBLIC },
     network: config.network,
     seeds: battleSeeds,
+    indexer: stubIndexer,
     now: () => battleNow,
     rng: () => 0.5,
   });
@@ -1777,7 +1746,7 @@ try {
       err.extra.tokenId === 1 &&
       err.extra.retryAfterSeconds === 12 * 60 * 60
   );
-  const duringRest = await battle.progressFor('real');
+  const duringRest = await battle.progressFor();
   assert.equal(duringRest.progress['1'].xp, restingXp, 'XP does not grow during the cooldown');
   assert.equal(duringRest.progress['1'].level, 13);
   const otherCardXp = await battle.addXp({
@@ -1953,9 +1922,9 @@ try {
     (err) => err.code === 'BATTLE_COOLDOWN' && err.extra.retryAfterSeconds === 30 * 60
   );
 
-  // Ownership checks and demo battles.
+  // Ownership checks.
   await assert.rejects(
-    () => battle.fight({ mode: 'real', address: algosdk.generateAccount().addr.toString(), tokenId: 1, baseUrl: PUBLIC }),
+    () => battle.fight({ address: algosdk.generateAccount().addr.toString(), tokenId: 1, baseUrl: PUBLIC }),
     (err) => err.code === 'NOT_OWNER'
   );
   await assert.rejects(
@@ -1966,21 +1935,11 @@ try {
     () => battle.fight({ mode: 'real', address: 'not-an-address', tokenId: 1 }),
     (err) => err.code === 'BAD_ADDRESS'
   );
-  const sentBeforeDemo = sent.length;
-  const demoFight = await battle.fight({ mode: 'demo', tokenId: 2, baseUrl: PUBLIC });
-  assert.equal(demoFight.chain.status, 'skipped');
-  assert.equal(demoFight.seedReward.amount, 0, 'demo win gives no HSED');
-  assert.equal(demoFight.progress.xp, 0);
-  assert.equal(sent.length, sentBeforeDemo, 'demo battle sends no transaction');
-  assert.equal(demoFight.progress.battles, 1);
-  assert.ok(battleStore.state.progress['demo:2']);
-  const realProgress = await battle.progressFor('real');
+  const realProgress = await battle.progressFor();
   assert.ok(realProgress.progress['1']);
   assert.ok(realProgress.progress['6']);
   assert.equal(realProgress.progress['2'], undefined);
-  const demoProgress = await battle.progressFor('demo');
-  assert.ok(demoProgress.progress['2']);
-  assert.equal(demoProgress.progress['1'], undefined);
+  assert.equal(realProgress.mode, 'real');
 
   // Server keeps Sticker Flick lives and stage per card owner, with no expiry until the run ends.
   const runSnapshot = (values = {}) => ({
@@ -2074,10 +2033,10 @@ try {
   assert.equal(refillTry.stale, true, 'a live run cannot gain lives');
   assert.equal(refillTry.run.lives, 2);
   battleNow += 30 * 24 * 60 * 60 * 1000;
-  const laterOwner = await battle.progressFor('real', battleHolder);
+  const laterOwner = await battle.progressFor(battleHolder);
   assert.equal(laterOwner.progress['1'].run.runId, 'run-check-1', 'a live run does not expire');
   assert.equal(laterOwner.progress['1'].run.lives, 2);
-  const otherOwner = await battle.progressFor('real', algosdk.generateAccount().addr.toString());
+  const otherOwner = await battle.progressFor(algosdk.generateAccount().addr.toString());
   assert.equal(otherOwner.progress['1'].run, undefined, 'runs stay private to the card owner');
   // Finishing a run after coming back starts a full rest from the finish time.
   const finishedRun = await battle.reportRunLost({ mode: 'real', address: battleHolder, tokenId: 1 });
@@ -2107,37 +2066,6 @@ try {
     LEVEL_COOLDOWN_MS,
     'finishing a restored run gives a full rest from the finish time'
   );
-  await assert.rejects(
-    () => battle.saveRun({
-      mode: 'demo',
-      tokenId: 2,
-      run: runSnapshot({ runId: 'demo-run-bad', hole: 4, lives: 2, status: 'playing' }),
-    }),
-    (err) => err.code === 'BAD_RUN_START' && err.status === 400,
-    'demo new runs also start at stage 1 with 3 lives'
-  );
-  const demoRun = await battle.saveRun({
-    mode: 'demo',
-    tokenId: 2,
-    run: runSnapshot({ runId: 'demo-run-1', hole: 0, lives: STICKER_FLING_LIVES, status: 'playing' }),
-  });
-  assert.equal(demoRun.stale, false);
-  const demoAdvance = await battle.saveRun({
-    mode: 'demo',
-    tokenId: 2,
-    run: runSnapshot({ runId: 'demo-run-1', hole: 1, lives: 2, status: 'playing' }),
-  });
-  assert.equal(demoAdvance.stale, false);
-  assert.equal(demoAdvance.run.hole, 1);
-  const demoJump = await battle.saveRun({
-    mode: 'demo',
-    tokenId: 2,
-    run: runSnapshot({ runId: 'demo-run-1', hole: 3, lives: 2, status: 'playing' }),
-  });
-  assert.equal(demoJump.stale, true, 'demo runs reject stage jumps too');
-  assert.equal(demoJump.run.hole, 1);
-  const demoRunProgress = await battle.progressFor('demo');
-  assert.equal(demoRunProgress.progress['2'].run.runId, 'demo-run-1', 'demo mode also keeps a live run');
   pass('Sticker Flick server runs: fresh start gated by rest and stage 1, no jumps, no life refill, no expiry, full rest after finish');
 
   // A failed ARC-69 update retries with backoff and can be retried by hand.
@@ -2171,7 +2099,7 @@ try {
     let autoDone = null;
     for (let i = 0; i < 50 && !autoDone; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
-      const check = await autoBattle.progressFor('real');
+      const check = await autoBattle.progressFor();
       if (check.progress['1']?.chain?.status === 'confirmed') autoDone = check.progress['1'].chain;
     }
     assert.ok(autoDone, 'a failed update retries later and confirms when nodes recover');
@@ -2198,38 +2126,52 @@ try {
   }
   pass('failed ARC-69 updates retry with backoff and a manual retry confirms the note');
 
-  // Leaderboard: top cards by XP with their holder wallet, and top wallets.
+  // Leaderboard: top cards by XP, with each card's current on-chain holder.
   const otherHolder = algosdk.generateAccount().addr.toString();
+  const tradedHolder = algosdk.generateAccount().addr.toString();
+  battleStore.state.assets['7'] = {
+    token: 7,
+    assetId: '900007',
+    metadataBase: PUBLIC,
+    assetUrl: `${PUBLIC}/a/7.png#i`,
+  };
   battleStore.state.mints.real.push(
-    { token: 1, owner: battleHolder },
-    { token: 4, owner: battleHolder },
-    { token: 6, owner: battleHolder },
-    { token: 7, owner: otherHolder }
+    { token: 1, owner: battleHolder, assetId: '900001' },
+    { token: 4, owner: battleHolder, assetId: '900004' },
+    { token: 6, owner: battleHolder, assetId: '900006' },
+    { token: 7, owner: otherHolder, assetId: '900007' }
   );
-  battleStore.state.profiles[otherHolder] = { seeds: 420, claims: [] };
+  battleStore.state.profiles[otherHolder] = { seeds: 5, claims: [] };
+  battleStore.state.profiles[tradedHolder] = { seeds: 420, claims: [] };
   battleStore.state.progress['1'] = { ...battleStore.state.progress['1'], xp: 1000, wins: 3, losses: 1, bestStreak: 2 };
   battleStore.state.progress['4'] = { ...battleStore.state.progress['4'], xp: 250, wins: 1, losses: 0, bestStreak: 1 };
   battleStore.state.progress['7'] = { xp: 1500, wins: 5, losses: 0, bestStreak: 5 };
-  battleStore.state.progress['demo:2'] = { ...battleStore.state.progress['demo:2'], xp: 90 };
-  const realBoard = await battle.leaderboard('real');
+  battleStore.state.progress['demo:2'] = { xp: 90 };
+  indexerHolders.set('900001', battleHolder);
+  indexerHolders.set('900004', battleHolder);
+  indexerHolders.set('900006', battleHolder);
+  indexerHolders.set('900007', tradedHolder);
+  const realBoard = await battle.leaderboard();
   assert.equal(realBoard.mode, 'real');
   assert.equal(realBoard.cards[0].tokenId, 7, 'top card sorted by XP');
-  assert.equal(realBoard.cards[0].holder, otherHolder, 'card shows its wallet holder');
+  assert.equal(realBoard.cards[0].holder, tradedHolder, 'card shows its current on-chain holder, not the sale record');
+  assert.notEqual(realBoard.cards[0].holder, otherHolder, 'sale record holder differs after a trade');
   assert.equal(realBoard.cards[0].level, levelForXp(1500).level);
-  assert.equal(realBoard.wallets[0].address, otherHolder, 'wallet board sorted by total card XP');
+  assert.equal(realBoard.wallets[0].address, tradedHolder, 'wallet board groups cards by current on-chain holder');
   assert.equal(realBoard.wallets[0].cards, 1);
-  assert.equal(realBoard.wallets[0].seeds, 420, 'wallet board shows earned seeds');
+  assert.equal(realBoard.wallets[0].seeds, 420, 'wallet board shows the holder earned seeds');
+  assert.ok(!realBoard.wallets.some((wallet) => wallet.address === otherHolder), 'old sale wallet drops off after a trade');
   const holderWallet = realBoard.wallets.find((wallet) => wallet.address === battleHolder);
   assert.equal(holderWallet.cards, 3, 'wallet card count adds up all ranked cards');
   assert.equal(holderWallet.xp, 1370, 'wallet XP is the sum of its cards');
-  assert.ok(!realBoard.cards.some((card) => card.tokenId === 2), 'demo cards stay out of the real board');
-  const demoBoard = await battle.leaderboard('demo');
-  assert.equal(demoBoard.cards[0].tokenId, 2);
-  assert.equal(demoBoard.cards[0].holder, null, 'demo cards have no wallet holder');
-  assert.equal(demoBoard.wallets.length, 1, 'demo cards group under the demo box');
-  assert.equal(demoBoard.wallets[0].demo, true);
-  assert.equal(demoBoard.wallets[0].cards, 1);
-  pass('leaderboard: top cards by XP with holder wallet, and top wallets by card XP');
+  assert.ok(!realBoard.cards.some((card) => card.tokenId === 2), 'legacy demo cards stay out of the board');
+  assert.ok(!('demo' in realBoard.wallets[0]), 'wallet rows have no demo flag');
+  // If the indexer cannot answer, the sale record wallet is the fallback.
+  for (const assetId of ['900001', '900004', '900006', '900007']) indexerFail.add(assetId);
+  const fallbackBoard = await battle.leaderboard();
+  assert.equal(fallbackBoard.cards[0].holder, otherHolder, 'indexer failure falls back to the sale record');
+  indexerFail.clear();
+  pass('leaderboard: top cards by XP with current on-chain holder wallet, and top wallets by card XP');
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.

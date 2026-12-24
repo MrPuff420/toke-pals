@@ -6,7 +6,7 @@ const STATE_VERSION = 2;
 const EMPTY_STATE = () => ({
   version: STATE_VERSION,
   assets: {},
-  mints: { real: [], demo: [] },
+  mints: { real: [] },
   attempts: {},
   profiles: {},
   seedAttempts: {},
@@ -20,13 +20,20 @@ function repairState(raw) {
   if (!raw || typeof raw !== 'object' || raw.version !== STATE_VERSION) return EMPTY_STATE();
   const state = raw;
   state.assets ||= {};
-  state.mints ||= { real: [], demo: [] };
+  state.mints ||= { real: [] };
   state.mints.real ||= [];
-  state.mints.demo ||= [];
+  // Demo play is removed. Drop any old demo records from older ledgers.
+  delete state.mints.demo;
   state.attempts ||= {};
   state.profiles ||= {};
   state.seedAttempts ||= {};
   state.progress ||= {};
+  for (const key of Object.keys(state.attempts)) {
+    if (state.attempts[key]?.mode === 'demo') delete state.attempts[key];
+  }
+  for (const key of Object.keys(state.progress)) {
+    if (String(key).startsWith('demo:')) delete state.progress[key];
+  }
   return state;
 }
 

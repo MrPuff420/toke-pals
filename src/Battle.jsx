@@ -213,11 +213,7 @@ function ChainStatus({ chain, config, onRetry = null, retrying = false }) {
       </div>
     );
   }
-  return (
-    <div className="battle-chain">
-      <span>Demo battle: progress is saved on this server only. No chain update.</span>
-    </div>
-  );
+  return null;
 }
 
 export default function Battle({
@@ -225,7 +221,6 @@ export default function Battle({
   ownedIds = [],
   progress = {},
   mastery = {},
-  mode = 'real',
   address = null,
   connecting = false,
   config = null,
@@ -299,9 +294,9 @@ export default function Battle({
         return undefined;
       }
     }
-    const timer = setInterval(() => onReloadProgress(mode), waitingChain ? 4000 : 10000);
+    const timer = setInterval(() => onReloadProgress(), waitingChain ? 4000 : 10000);
     return () => clearInterval(timer);
-  }, [result, progress, mode, onReloadProgress, retrying]);
+  }, [result, progress, onReloadProgress, retrying]);
 
   // Play the fight log back as a short animation: hits, crits, heals and
   // HP drops show on the two fighters before the full result appears.
@@ -360,15 +355,14 @@ export default function Battle({
 
   const retryChain = async (tokenId) => {
     if (!tokenId || retrying) return;
-    if (mode === 'real' && !address) {
+    if (!address) {
       onConnect?.();
       return;
     }
     setRetrying(true);
     setError(null);
     try {
-      const payload = { mode, tokenId, baseUrl: window.location.origin };
-      if (mode === 'real') payload.address = address;
+      const payload = { tokenId, baseUrl: window.location.origin, address };
       const data = await postJson('/api/progress/chain', payload);
       if (data?.progress) onProgress?.(tokenId, data.progress);
       setResult((prev) => {
@@ -419,7 +413,7 @@ export default function Battle({
 
   const fight = async () => {
     if (!selected || busy || onCooldown) return;
-    if (mode === 'real' && !address) {
+    if (!address) {
       onConnect?.();
       return;
     }
@@ -429,11 +423,10 @@ export default function Battle({
     setReplay(null);
     try {
       const payload = {
-        mode,
         tokenId: selected.id,
         baseUrl: window.location.origin,
+        address,
       };
-      if (mode === 'real') payload.address = address;
       const data = await postJson('/api/battle/fight', payload);
       setResult(data);
       startReplay(data);
@@ -442,7 +435,7 @@ export default function Battle({
     } catch (err) {
       setReplay(null);
       setError(err.message || 'The battle could not finish. Please try again.');
-      if (err.code === 'BATTLE_COOLDOWN') onReloadProgress?.(mode);
+      if (err.code === 'BATTLE_COOLDOWN') onReloadProgress?.();
     } finally {
       setBusy(false);
     }
@@ -465,13 +458,11 @@ export default function Battle({
         <div className="empty-state battle-empty">
           <h3>No battle cards yet.</h3>
           <p>
-            {mode === 'demo'
-              ? 'Adopt a demo pal first, then come back to battle.'
-              : address
-                ? 'Adopt a Toke Pal first, then come back to battle with it.'
-                : 'Connect your wallet and adopt a Toke Pal to start battling.'}
+            {address
+              ? 'Adopt a Toke Pal first, then come back to battle with it.'
+              : 'Connect your wallet and adopt a Toke Pal to start battling.'}
           </p>
-          {mode === 'real' && !address && (
+          {!address && (
             <button type="button" className="btn btn-lime btn-sm" onClick={() => onConnect?.()} disabled={connecting}>
               {connecting ? 'Connecting…' : 'Connect wallet'}
             </button>
@@ -554,9 +545,7 @@ export default function Battle({
                   this card in Sticker Fling first, then bring it here.
                 </p>
                 <p>
-                  {mode === 'demo'
-                    ? 'Demo battle: the server keeps the record, with no HSED reward, no wallet and no chain update.'
-                    : `Win at Lv ${info.level}: +${winReward} HSED added to your wallet seed balance. Rewards grow as the card levels up${nextWinReward === null ? '' : `: Lv ${info.level + 1} pays +${nextWinReward} HSED`}. Loss: no HSED. The server checks your wallet holds this card, and the treasury writes the new record into the NFT.`}
+                  {`Win at Lv ${info.level}: +${winReward} HSED added to your wallet seed balance. Rewards grow as the card levels up${nextWinReward === null ? '' : `: Lv ${info.level + 1} pays +${nextWinReward} HSED`}. Loss: no HSED. The server checks your wallet holds this card, and the treasury writes the new record into the NFT.`}
                 </p>
                 <p>Each card needs {BATTLE_COOLDOWN_MINUTES} minutes between fights. Hologram cards need half that time.</p>
                 {onCooldown && (
@@ -564,7 +553,7 @@ export default function Battle({
                     This card rests for {restLabel(battleCooldownMs)} before its next battle.
                   </p>
                 )}
-                {mode === 'real' && !address ? (
+                {!address ? (
                   <button type="button" className="btn btn-pink" onClick={() => onConnect?.()} disabled={connecting}>
                     {connecting ? 'Connecting…' : 'Connect wallet to battle'}
                   </button>

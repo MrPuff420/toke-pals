@@ -5,6 +5,7 @@ import express from 'express';
 import {
   accountFromMnemonic,
   createAlgod,
+  createIndexer,
   getAccountAssets,
   getAccountSummary,
   isValidAddress,
@@ -145,7 +146,6 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
         winSeedsByLevel: BATTLE_WIN_SEEDS_BY_LEVEL,
         maxLevel: MASTERY_MAX,
       },
-      demoEnabled: config.demoEnabled,
       publicBaseUrl: config.publicBaseUrl || null,
       metadataBase: config.publicBaseUrl || learnedBaseUrl || null,
       assetUrlMaxBytes: 96,
@@ -169,36 +169,27 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
 
   app.get('/api/state', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const mode = req.query.mode === 'demo' ? 'demo' : 'real';
-    res.json(await minter.getState(mode));
+    res.json(await minter.getState());
   });
 
   app.post('/api/mint/prepare', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    const mode = body.mode === 'demo' ? 'demo' : 'real';
     const baseUrl = requestBaseUrl(req, config, body.baseUrl);
     if (!config.publicBaseUrl) learnedBaseUrl = baseUrl;
-    res.json(await minter.prepare({ mode, address: body.address, baseUrl }));
+    res.json(await minter.prepare({ address: body.address, baseUrl }));
   });
 
   app.post('/api/mint/submit', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    const mode = body.mode === 'demo' ? 'demo' : 'real';
-    res.json(await minter.submit({ mode, attemptId: body.attemptId, signedTxns: body.signedTxns, signedTxn: body.signedTxn }));
+    res.json(await minter.submit({ attemptId: body.attemptId, signedTxns: body.signedTxns, signedTxn: body.signedTxn }));
   });
 
   app.post('/api/mint/cancel', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    const mode = body.mode === 'demo' ? 'demo' : 'real';
-    res.json(await minter.cancel({ mode, attemptId: body.attemptId }));
-  });
-
-  app.post('/api/demo/reset', async (req, res) => {
-    res.set('Cache-Control', 'no-store');
-    res.json({ state: await minter.resetDemo() });
+    res.json(await minter.cancel({ attemptId: body.attemptId }));
   });
 
   app.get('/api/account/:address', async (req, res) => {
@@ -242,24 +233,20 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
   // ----- card progress and AI battles -----
   app.get('/api/leaderboard', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const mode = req.query.mode === 'demo' ? 'demo' : 'real';
-    res.json(await battles.leaderboard(mode));
+    res.json(await battles.leaderboard());
   });
 
   app.get('/api/progress', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const mode = req.query.mode === 'demo' ? 'demo' : 'real';
-    res.json(await battles.progressFor(mode, req.query.address));
+    res.json(await battles.progressFor(req.query.address));
   });
 
   app.post('/api/progress/xp', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    const mode = body.mode === 'demo' ? 'demo' : 'real';
     const baseUrl = requestBaseUrl(req, config, body.baseUrl);
     res.json(
       await battles.addXp({
-        mode,
         address: body.address,
         tokenId: body.tokenId,
         amount: body.amount,
@@ -271,10 +258,8 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
   app.post('/api/progress/run', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    const mode = body.mode === 'demo' ? 'demo' : 'real';
     res.json(
       await battles.saveRun({
-        mode,
         address: body.address,
         tokenId: body.tokenId,
         run: body.run,
@@ -285,10 +270,8 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
   app.post('/api/progress/run-lost', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    const mode = body.mode === 'demo' ? 'demo' : 'real';
     res.json(
       await battles.reportRunLost({
-        mode,
         address: body.address,
         tokenId: body.tokenId,
       })
@@ -298,11 +281,9 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
   app.post('/api/battle/fight', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    const mode = body.mode === 'demo' ? 'demo' : 'real';
     const baseUrl = requestBaseUrl(req, config, body.baseUrl);
     res.json(
       await battles.fight({
-        mode,
         address: body.address,
         tokenId: body.tokenId,
         baseUrl,
@@ -313,11 +294,9 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
   app.post('/api/progress/chain', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    const mode = body.mode === 'demo' ? 'demo' : 'real';
     const baseUrl = requestBaseUrl(req, config, body.baseUrl);
     res.json(
       await battles.retryChain({
-        mode,
         address: body.address,
         tokenId: body.tokenId,
         baseUrl,
@@ -452,7 +431,6 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     collection,
     network: config.network,
     algod,
-    demoEnabled: config.demoEnabled,
     treasury,
     salePriceMicroAlgos: config.salePriceMicroAlgos,
   });
@@ -466,6 +444,7 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     rateBurst: config.seedRateBurst,
     ratePerMinute: config.seedRatePerMinute,
   });
+  const indexer = createIndexer(config.network);
   const battles = createBattleManager({
     store,
     collection,
@@ -474,6 +453,7 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     config,
     network: config.network,
     seeds,
+    indexer,
   });
   const app = createApp({ config, collection, minter, algod, seeds, battles, store });
   return { config, collection, algod, store, minter, seeds, battles, app, treasury };
@@ -502,7 +482,7 @@ if (isMain) {
       `Seeds: 1 seed = 1 token | Min withdrawal: ${config.seedClaimThreshold} seeds | Rate: ${config.seedRatePerMinute}/min (burst ${config.seedRateBurst}) | ASA #${config.seedAssetId}`
     );
     console.log(
-      `Demo mode: ${config.demoEnabled ? 'on' : 'off'} | Ledger: ${store.remote ? 'online (Upstash)' : config.dataFile}`
+      `Ledger: ${store.remote ? 'online (Upstash)' : config.dataFile}`
     );
   });
 }

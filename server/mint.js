@@ -13,7 +13,6 @@ import { SALE_BASE_PRICE_MICRO_ALGOS, salePriceInfo } from '../shared/pricing.js
 
 const PENDING_TTL_MS = 5 * 60 * 1000;
 const SUBMITTED_TTL_MS = 60 * 60 * 1000;
-const MODES = new Set(['real', 'demo']);
 
 /** Token ids whose ASA is held by the wallet (from on-chain asset ids). */
 export function tokensFromAssetHoldings(realMints, assetIds) {
@@ -24,12 +23,6 @@ export function tokensFromAssetHoldings(realMints, assetIds) {
     .sort((a, b) => a - b);
 }
 
-function normalizeMode(mode) {
-  const value = mode || 'real';
-  if (!MODES.has(value)) throw new AppError(400, 'mode must be "real" or "demo".', 'BAD_MODE');
-  return value;
-}
-
 /**
  * Sales coordinator.
  *
@@ -38,14 +31,13 @@ function normalizeMode(mode) {
  * unsold pal that is already minted, then runs one atomic group of three
  * transactions: the buyer pays the treasury, the buyer opts in to the ASA, and
  * the treasury sends that ASA to the buyer. All state changes run through the
- * store lock, and only one live attempt can exist per mode.
+ * store lock, and only one live attempt can exist at a time.
  */
 export function createMinter({
   store,
   collection,
   network,
   algod,
-  demoEnabled,
   treasury = null,
   salePriceMicroAlgos = SALE_BASE_PRICE_MICRO_ALGOS, // first-group base price
   now = () => Date.now(),
@@ -130,8 +122,8 @@ export function createMinter({
     return changed;
   }
 
-  function activeAttempt(mode) {
-    return Object.values(store.state.attempts).find((attempt) => attempt.mode === mode) || null;
+  function activeAttempt() {
+    return Object.values(store.state.attempts)[0] || null;
   }
 
   function publicAttempt(attempt) {
@@ -176,18 +168,18 @@ export function createMinter({
     return null;
   }
 
-  function snapshot(mode) {
-    const mints = [...store.state.mints[mode]].sort((a, b) => a.token - b.token);
+  function snapshot() {
+    const mints = [...store.state.mints.real].sort((a, b) => a.token - b.token);
     const minted = mints.length;
     const soldOut = minted >= collection.total;
     return {
-      mode,
+      mode: 'real',
       total: collection.total,
       minted,
       remaining: Math.max(0, collection.total - minted),
       soldOut,
-      inProgress: Boolean(activeAttempt(mode)),
-      activeAttempt: publicAttempt(activeAttempt(mode)),
+      inProgress: Boolean(activeAttempt()),
+      activeAttempt: publicAttempt(activeAttempt()),
       mints,
       updatedAt: new Date(now()).toISOString(),
     };
@@ -209,26 +201,25 @@ export function createMinter({
   }
 
   /**
-   * Draw one random token id still unsold in this ledger. Real sales only draw
-   * from tokens that already have an ASA in the treasury registry.
+   * Draw one random token id still unsold in this ledger. Sales only draw from
+   * tokens that already have an ASA in the treasury registry.
    */
-  function drawAvailableToken(mode) {
-    const taken = new Set(store.state.mints[mode].map((item) => item.token));
+  function drawAvailableToken() {
+    const taken = new Set(store.state.mints.real.map((item) => item.token));
     const pool = [];
     for (let id = 1; id <= collection.total; id += 1) {
       if (taken.has(id)) continue;
-      if (mode === 'real' && !store.state.assets[String(id)]?.assetId) continue;
+      if (!store.state.assets[String(id)]?.assetId) continue;
       pool.push(id);
     }
     if (pool.length === 0) return null;
     return pool[crypto.randomInt(pool.length)];
   }
 
-  async function getState(rawMode) {
-    const mode = normalizeMode(rawMode);
+  async function getState() {
     return store.withLock(async () => {
       if (await cleanup()) await store.save();
-      return snapshot(mode);
+      return snapshot();
     });
   }
 
@@ -262,21 +253,16 @@ export function createMinter({
     });
   }
 
-  async function prepare({ mode: rawMode, address: rawAddress, baseUrl }) {
-    const mode = normalizeMode(rawMode);
-    if (mode === 'demo' && !demoEnabled) {
-      throw new AppError(403, 'Demo mode is turned off on this server.', 'DEMO_DISABLED');
-    }
-
-    const address = mode === 'real' ? String(rawAddress || '').trim() : null;
-    if (mode === 'real' && !isValidAddress(address)) {
+  async function prepare({ address: rawAddress, baseUrl }) {
+    const address = String(rawAddress || '').trim();
+    if (!isValidAddress(address)) {
       throw new AppError(400, 'Connect a valid Algorand wallet before buying.', 'BAD_ADDRESS');
     }
 
     return store.withLock(async () => {
       if (await cleanup()) await store.save();
 
-      const active = activeAttempt(mode);
+      const active = activeAttempt();
       if (active) {
         throw new AppError(
           409,
@@ -287,34 +273,22 @@ export function createMinter({
         );
       }
 
-      const sold = store.state.mints[mode].length;
+      const sold = store.state.mints.real.length;
       if (sold >= collection.total) {
         throw new AppError(409, 'All 420 pieces have been sold. The collection is sold out.', 'SOLD_OUT');
       }
-      // The price ladder counts confirmed real sales only. Demo adoptions do not move it.
-      const salePrice =
-        mode === 'real'
-          ? salePriceInfo(store.state.mints.real.length, collection.total, salePriceMicroAlgos).priceMicroAlgos
-          : 0;
+      const salePrice = salePriceInfo(store.state.mints.real.length, collection.total, salePriceMicroAlgos).priceMicroAlgos;
 
-      if (mode === 'real') {
-        if (!treasury) {
-          throw new AppError(503, 'Sales are not open yet: the treasury wallet is not set.', 'TREASURY_MISSING');
-        }
-        if (mintedToTreasury() === 0) {
-          throw new AppError(503, 'Sales are not open yet: the collection is not minted.', 'NOT_MINTED');
-        }
+      if (!treasury) {
+        throw new AppError(503, 'Sales are not open yet: the treasury wallet is not set.', 'TREASURY_MISSING');
+      }
+      if (mintedToTreasury() === 0) {
+        throw new AppError(503, 'Sales are not open yet: the collection is not minted.', 'NOT_MINTED');
       }
 
-      const tokenId = drawAvailableToken(mode);
+      const tokenId = drawAvailableToken();
       if (!tokenId) {
-        throw new AppError(
-          409,
-          mode === 'real'
-            ? 'Every minted pal has been sold. More are on the way.'
-            : 'All 420 pieces have been adopted. The demo box is empty.',
-          'SOLD_OUT'
-        );
+        throw new AppError(409, 'Every minted pal has been sold. More are on the way.', 'SOLD_OUT');
       }
       const token = collection.getToken(tokenId);
       let metadataUrl;
@@ -329,40 +303,7 @@ export function createMinter({
       const attemptId = crypto.randomUUID();
       const createdAt = now();
 
-      if (mode === 'demo') {
-        store.state.attempts[attemptId] = {
-          id: attemptId,
-          token: tokenId,
-          mode,
-          address: null,
-          network: 'demo',
-          metadataUrl,
-          assetUrl: metadataUrl,
-          imageUrl,
-          createdAt,
-          status: 'pending',
-        };
-        await store.save();
-
-        return {
-          attemptId,
-          mode,
-          token: tokenId,
-          name: token.name,
-          assetId: null,
-          txn: null,
-          txns: null,
-          priceMicroAlgos: '0',
-          requiredMicroAlgos: '0',
-          metadataUrl,
-          assetUrl: metadataUrl,
-          imageUrl,
-          network: 'demo',
-          expiresAt: createdAt + PENDING_TTL_MS,
-        };
-      }
-
-      // Real sale: the drawn pal must already be minted to the treasury.
+      // The drawn pal must already be minted to the treasury.
       const asset = store.state.assets[String(tokenId)];
       if (!asset || !asset.assetId) {
         throw new AppError(503, 'Sales are not open yet: this pal is not minted.', 'NOT_MINTED');
@@ -384,7 +325,7 @@ export function createMinter({
       store.state.attempts[attemptId] = {
         id: attemptId,
         token: tokenId,
-        mode,
+        mode: 'real',
         address,
         network: network.key,
         assetId: String(asset.assetId),
@@ -404,7 +345,7 @@ export function createMinter({
 
       return {
         attemptId,
-        mode,
+        mode: 'real',
         token: tokenId,
         name: token.name,
         assetId: String(asset.assetId),
@@ -427,15 +368,14 @@ export function createMinter({
     });
   }
 
-  async function submit({ mode: rawMode, attemptId, signedTxns, signedTxn }) {
-    const mode = normalizeMode(rawMode);
+  async function submit({ attemptId, signedTxns, signedTxn }) {
     const id = String(attemptId || '');
     let attempt;
 
     await store.withLock(async () => {
       if (await cleanup()) await store.save();
       attempt = store.state.attempts[id];
-      if (!attempt || attempt.mode !== mode) {
+      if (!attempt) {
         throw new AppError(404, 'This purchase was not found or has expired. Start again.', 'ATTEMPT_NOT_FOUND');
       }
       if (attempt.status !== 'pending') {
@@ -446,33 +386,8 @@ export function createMinter({
       await store.save();
     });
 
-    if (mode === 'demo') {
-      return store.withLock(async () => {
-        const current = store.state.attempts[id];
-        if (!current) {
-          throw new AppError(404, 'This purchase was not found or has expired.', 'ATTEMPT_NOT_FOUND');
-        }
-        const record = {
-          token: current.token,
-          assetId: null,
-          txId: null,
-          owner: current.address || null,
-          network: 'demo',
-          mode: 'demo',
-          metadataUrl: current.metadataUrl,
-          assetUrl: current.assetUrl || current.metadataUrl,
-          imageUrl: current.imageUrl,
-          mintedAt: new Date(now()).toISOString(),
-        };
-        delete store.state.attempts[id];
-        store.state.mints.demo.push(record);
-        await store.save();
-        return { minted: record, state: snapshot('demo') };
-      });
-    }
-
-    // Real path: the buyer signed the payment and the opt-in. Accept only the
-    // exact transactions this server prepared.
+    // The buyer signed the payment and the opt-in. Accept only the exact
+    // transactions this server prepared.
     const list = Array.isArray(signedTxns) ? signedTxns : signedTxn ? [signedTxn] : [];
     let buyerBlobs;
     try {
@@ -532,12 +447,12 @@ export function createMinter({
         if (current) {
           const record = recordSale(current, confirmedRound);
           await store.save();
-          return { minted: record, state: snapshot('real') };
+          return { minted: record, state: snapshot() };
         }
         const existing = store.state.mints.real.find(
           (item) => item.paymentTxId === attempt.paymentTxnId || item.txId === attempt.transferTxnId
         );
-        if (existing) return { minted: existing, state: snapshot('real') };
+        if (existing) return { minted: existing, state: snapshot() };
         throw new AppError(404, 'This purchase was not found or has expired.', 'ATTEMPT_NOT_FOUND');
       });
     }
@@ -571,13 +486,12 @@ export function createMinter({
     return finishSale(result.confirmedRound);
   }
 
-  async function cancel({ mode: rawMode, attemptId }) {
-    const mode = normalizeMode(rawMode);
+  async function cancel({ attemptId }) {
     const id = String(attemptId || '');
     return store.withLock(async () => {
       if (await cleanup()) await store.save();
       const attempt = store.state.attempts[id];
-      if (!attempt || attempt.mode !== mode) return { cancelled: false };
+      if (!attempt) return { cancelled: false };
       if (attempt.status !== 'pending') {
         throw new AppError(409, 'This purchase is already being submitted and can no longer be cancelled.', 'CANNOT_CANCEL');
       }
@@ -587,19 +501,5 @@ export function createMinter({
     });
   }
 
-  async function resetDemo() {
-    if (!demoEnabled) {
-      throw new AppError(403, 'Demo mode is turned off on this server.', 'DEMO_DISABLED');
-    }
-    return store.withLock(async () => {
-      store.state.mints.demo = [];
-      for (const [id, attempt] of Object.entries(store.state.attempts)) {
-        if (attempt.mode === 'demo') delete store.state.attempts[id];
-      }
-      await store.save();
-      return snapshot('demo');
-    });
-  }
-
-  return { getState, prepare, submit, cancel, resetDemo, metadataBaseForToken, holdingsFor, saleInfo };
+  return { getState, prepare, submit, cancel, metadataBaseForToken, holdingsFor, saleInfo };
 }

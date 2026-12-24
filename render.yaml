@@ -9,8 +9,6 @@ services:
     envVars:
       - key: ALGORAND_NETWORK
         value: testnet
-      - key: DEMO_ENABLED
-        value: "true"
       # Live GitHub Pages host for art (a/) and metadata (m/). Keep this short
       # so Algorand asset URLs stay under 96 bytes.
       - key: PUBLIC_BASE_URL
@@ -25,8 +23,7 @@ services:
       - key: SEED_RATE_PER_MINUTE
         value: "15"
       # Secrets: set these in the Render dashboard (or project secrets).
-      # The treasury wallet is only needed for real TestNet minting; demo play
-      # works without it.
+      # The treasury wallet is needed for TestNet minting and sales.
       - key: TREASURY_MNEMONIC
         sync: false
       # Online ledger so progress and cooldowns survive free-plan restarts.

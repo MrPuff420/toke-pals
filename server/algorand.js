@@ -234,6 +234,74 @@ export function clearAccountCache(algod, address) {
   }
 }
 
+const HOLDER_CACHE_MS = 60_000;
+const HOLDER_TIMEOUT_MS = 6000;
+
+/**
+ * Read the current on-chain holder of an ASA from the indexer. Responses are
+ * cached briefly, so the leaderboard does not hit the indexer on every load.
+ * A failed lookup throws, so the caller can fall back to the sale record.
+ */
+export function createIndexer(network = {}) {
+  const servers = [];
+  for (const value of [network.indexerServer, ...(network.indexerFallbacks || [])]) {
+    if (!value) continue;
+    let origin;
+    try {
+      origin = new URL(value).origin;
+    } catch {
+      continue;
+    }
+    if (!servers.includes(origin)) servers.push(origin);
+  }
+  const cache = new Map();
+
+  async function getAssetHolder(rawAssetId) {
+    const id = String(rawAssetId ?? '').trim();
+    if (!/^\d+$/.test(id) || servers.length === 0) return null;
+    const hit = cache.get(id);
+    if (hit && hit.expires > Date.now()) return hit.value;
+    let lastError = null;
+    for (const server of servers) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), HOLDER_TIMEOUT_MS);
+      try {
+        const response = await fetch(
+          `${server}/v2/assets/${id}/balances?currency-greater-than=0`,
+          { signal: controller.signal, headers: { accept: 'application/json' } }
+        );
+        if (!response.ok) {
+          const err = new Error(`Indexer request failed with HTTP ${response.status}.`);
+          err.status = response.status;
+          lastError = err;
+          continue;
+        }
+        const data = await response.json();
+        const balances = Array.isArray(data?.balances) ? data.balances : [];
+        const best = balances
+          .filter((item) => Number(item?.amount || 0) > 0 && isValidAddress(item?.address))
+          .sort((a, b) => Number(b.amount) - Number(a.amount))[0];
+        const holder = best ? String(best.address).trim() : null;
+        if (cache.size > 500) cache.clear();
+        cache.set(id, { value: holder, expires: Date.now() + HOLDER_CACHE_MS });
+        return holder;
+      } catch (err) {
+        lastError = err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw lastError || new Error('No indexer is set.');
+  }
+
+  return {
+    getAssetHolder,
+    clearCache() {
+      cache.clear();
+    },
+  };
+}
+
 /**
  * Build an unsigned ARC-69 ASA creation transaction for one 1-of-1 NFT.
  * total=1 and decimals=0 make it a non-divisible NFT. The asset URL points at

@@ -56,8 +56,8 @@ function finiteNumber(value, fallback = 0) {
   return Number.isFinite(number) ? number : fallback;
 }
 
-function ownerForRun(mode, rawAddress) {
-  return mode === 'demo' ? 'demo' : String(rawAddress || '').trim();
+function ownerForRun(rawAddress) {
+  return String(rawAddress || '').trim();
 }
 
 /** Keep only the run fields the game needs, with safe ranges. */
@@ -356,11 +356,10 @@ export function simulateBattle(player, enemy, rng = () => 0.5) {
  * Card progress and AI battle coordinator.
  *
  * Progress lives in the server ledger for speed and is mirrored into each
- * ARC-69 NFT's on-chain note. Real cards need a wallet address that holds the
- * matching ASA. Demo cards only update the server ledger. Battle outcomes are
- * resolved here, so the browser cannot claim wins or XP. Winning a real battle
- * adds HSED to the wallet seed balance, and higher card levels pay more HSED;
- * battles never change a card's level.
+ * ARC-69 NFT's on-chain note. Cards need a wallet address that holds the
+ * matching ASA. Battle outcomes are resolved here, so the browser cannot
+ * claim wins or XP. Winning a battle adds HSED to the wallet seed balance,
+ * and higher card levels pay more HSED; battles never change a card's level.
  */
 export function createBattleManager({
   store,
@@ -370,6 +369,7 @@ export function createBattleManager({
   config = {},
   network = null,
   seeds = null,
+  indexer = null,
   now = () => Date.now(),
   rng = () => crypto.randomInt(0, 1_000_000) / 1_000_000,
   chainRetryDelays = CHAIN_RETRY_DELAYS_MS,
@@ -389,14 +389,6 @@ export function createBattleManager({
     store.state.progress ||= {};
   }
 
-  function normalizeMode(raw) {
-    const value = raw === undefined || raw === null || raw === '' ? 'real' : String(raw);
-    if (value !== 'real' && value !== 'demo') {
-      throw new AppError(400, 'mode must be "real" or "demo".', 'BAD_MODE');
-    }
-    return value;
-  }
-
   function parseTokenId(raw) {
     const id = Number(raw);
     if (!Number.isInteger(id) || id < 1 || id > collection.total) {
@@ -405,8 +397,8 @@ export function createBattleManager({
     return id;
   }
 
-  function keyFor(mode, tokenId) {
-    return mode === 'demo' ? `demo:${tokenId}` : String(tokenId);
+  function keyFor(tokenId) {
+    return String(tokenId);
   }
 
   function rawEntry(key) {
@@ -416,27 +408,15 @@ export function createBattleManager({
     return { ...EMPTY_PROGRESS };
   }
 
-  async function entryFor(mode, tokenId) {
+  async function entryFor(tokenId) {
     return store.withLock(async () => {
       ensureProgress();
-      return publicProgress(tokenId, rawEntry(keyFor(mode, tokenId)), now(), true);
+      return publicProgress(tokenId, rawEntry(keyFor(tokenId)), now(), true);
     });
   }
 
-  /** Real cards: the wallet must hold the minted ASA. Demo cards: in the demo box. */
-  async function validateOwnership(mode, tokenId, rawAddress) {
-    if (mode === 'demo') {
-      const owned = (store.state.mints.demo || []).some((record) => record.token === tokenId);
-      if (!owned) {
-        throw new AppError(
-          403,
-          'Adopt this pal in demo mode before battling with it.',
-          'NOT_OWNER'
-        );
-      }
-      return { address: null, asset: null };
-    }
-
+  /** The wallet must hold the minted ASA. */
+  async function validateOwnership(tokenId, rawAddress) {
     const address = String(rawAddress || '').trim();
     if (!isValidAddress(address)) {
       throw new AppError(400, 'Connect a valid Algorand wallet before battling.', 'BAD_ADDRESS');
@@ -468,7 +448,7 @@ export function createBattleManager({
   async function saveChainState(tokenId, chain) {
     await store.withLock(async () => {
       ensureProgress();
-      const entry = store.state.progress[keyFor('real', tokenId)];
+      const entry = store.state.progress[keyFor(tokenId)];
       if (!entry) return;
       entry.chain = chain;
       await store.save();
@@ -591,7 +571,7 @@ export function createBattleManager({
         clearChainRetry(tokenId);
         return;
       }
-      syncChain('real', tokenId, baseUrl, nextAttempt).catch(() => {});
+      syncChain(tokenId, baseUrl, nextAttempt).catch(() => {});
     }, delay);
     if (typeof timer.unref === 'function') timer.unref();
     chainRetryTimers.set(key, timer);
@@ -601,15 +581,7 @@ export function createBattleManager({
    * Write the latest progress into the card's ARC-69 note. Updates for one
    * token run one at a time, and each update reads the newest ledger value.
    */
-  function syncChain(mode, tokenId, baseUrl, retryAttempt = 0) {
-    if (mode !== 'real') {
-      return Promise.resolve({
-        status: 'skipped',
-        txId: null,
-        confirmedRound: null,
-        error: null,
-      });
-    }
+  function syncChain(tokenId, baseUrl, retryAttempt = 0) {
     const queueKey = String(tokenId);
     const run = async () => {
       if (retryAttempt === 0) clearChainRetry(tokenId);
@@ -652,7 +624,7 @@ export function createBattleManager({
           await saveChainState(tokenId, result);
           return result;
         }
-        const progress = await entryFor('real', tokenId);
+        const progress = await entryFor(tokenId);
         const arc69 = collection.arc69ForMint(tokenId, base, {
           xp: progress.xp,
           level: progress.level,
@@ -722,49 +694,45 @@ export function createBattleManager({
   }
 
   /** Retry a failed NFT note update now, for the Retry update button. */
-  async function retryChain({ mode: rawMode, address, tokenId: rawTokenId, baseUrl }) {
-    const mode = normalizeMode(rawMode);
+  async function retryChain({ address, tokenId: rawTokenId, baseUrl }) {
     const tokenId = parseTokenId(rawTokenId);
-    if (mode !== 'real') {
-      const progress = await entryFor(mode, tokenId);
-      return { mode, tokenId, chain: progress.chain, progress };
-    }
-    const before = await entryFor('real', tokenId);
+    const before = await entryFor(tokenId);
     if (before.chain?.status !== 'failed') {
-      return { mode, tokenId, chain: before.chain, progress: before };
+      return { mode: 'real', tokenId, chain: before.chain, progress: before };
     }
-    await validateOwnership(mode, tokenId, address);
-    const chain = await syncChain('real', tokenId, baseUrl, 0);
-    const progress = await entryFor('real', tokenId);
-    return { mode, tokenId, chain, progress };
+    await validateOwnership(tokenId, address);
+    const chain = await syncChain(tokenId, baseUrl, 0);
+    const progress = await entryFor(tokenId);
+    return { mode: 'real', tokenId, chain, progress };
   }
 
-  /** Top cards by Mastery XP, with the wallet that holds each one. */
-  async function leaderboard(rawMode) {
-    const mode = normalizeMode(rawMode);
-    return store.withLock(async () => {
+  /**
+   * Top cards by Mastery XP, with the wallet that holds each one on chain now.
+   * The sale record is only a fallback when the indexer cannot answer.
+   */
+  async function leaderboard() {
+    const snapshot = await store.withLock(async () => {
       ensureProgress();
       const at = now();
-      const holders = new Map();
-      for (const record of store.state.mints?.[mode] || []) {
+      const adoption = new Map();
+      for (const record of store.state.mints?.real || []) {
         const token = Number(record?.token);
-        if (Number.isInteger(token) && record?.owner) holders.set(token, String(record.owner).trim());
+        if (!Number.isInteger(token)) continue;
+        adoption.set(token, {
+          holder: record?.owner ? String(record.owner).trim() : null,
+          assetId: record?.assetId ? String(record.assetId) : null,
+        });
       }
       const rows = [];
       for (const [key, raw] of Object.entries(store.state.progress || {})) {
-        let tokenId;
-        if (mode === 'demo') {
-          if (!key.startsWith('demo:')) continue;
-          tokenId = Number(key.slice(5));
-        } else {
-          if (key.startsWith('demo:')) continue;
-          tokenId = Number(key);
-        }
+        if (key.startsWith('demo:')) continue;
+        const tokenId = Number(key);
         if (!Number.isInteger(tokenId) || tokenId < 1 || tokenId > collection.total) continue;
         const token = collection.getToken(tokenId);
         if (!token) continue;
         const progress = publicProgress(tokenId, raw, at);
         if (progress.xp <= 0 && progress.wins <= 0 && progress.bestStreak <= 0) continue;
+        const record = adoption.get(tokenId);
         rows.push({
           tokenId,
           pal: token.pal,
@@ -776,91 +744,124 @@ export function createBattleManager({
           wins: progress.wins,
           losses: progress.losses,
           bestStreak: progress.bestStreak,
-          holder: mode === 'demo' ? null : holders.get(tokenId) || null,
+          adoptionHolder: record?.holder || null,
+          assetId: record?.assetId || store.state.assets?.[String(tokenId)]?.assetId || null,
         });
       }
-      rows.sort(
-        (a, b) =>
-          b.xp - a.xp || b.wins - a.wins || b.bestStreak - a.bestStreak || a.tokenId - b.tokenId
-      );
-      const cards = rows.slice(0, LEADERBOARD_CARDS).map((row, index) => ({ rank: index + 1, ...row }));
-
-      const wallets = new Map();
-      for (const row of rows) {
-        if (mode === 'real' && !row.holder) continue;
-        const walletKey = mode === 'demo' ? 'demo' : row.holder;
-        let wallet = wallets.get(walletKey);
-        if (!wallet) {
-          wallet = {
-            address: mode === 'demo' ? null : row.holder,
-            demo: mode === 'demo',
-            cards: 0,
-            xp: 0,
-            wins: 0,
-            losses: 0,
-            bestLevel: 1,
-            bestStreak: 0,
-            seeds: mode === 'demo' ? null : whole(store.state.profiles?.[row.holder]?.seeds),
-          };
-          wallets.set(walletKey, wallet);
-        }
-        wallet.cards += 1;
-        wallet.xp += row.xp;
-        wallet.wins += row.wins;
-        wallet.losses += row.losses;
-        wallet.bestLevel = Math.max(wallet.bestLevel, row.level);
-        wallet.bestStreak = Math.max(wallet.bestStreak, row.bestStreak);
-      }
-      const topWallets = [...wallets.values()]
-        .sort(
-          (a, b) =>
-            b.xp - a.xp || b.wins - a.wins || b.cards - a.cards || String(a.address || '').localeCompare(String(b.address || ''))
-        )
-        .slice(0, LEADERBOARD_WALLETS)
-        .map((wallet, index) => ({ rank: index + 1, ...wallet }));
-
-      return { mode, updatedAt: new Date(at).toISOString(), cards, wallets: topWallets };
+      return { at, rows };
     });
+
+    const holderByAsset = new Map();
+    if (indexer) {
+      const assetIds = [...new Set(snapshot.rows.map((row) => row.assetId).filter(Boolean))];
+      await Promise.all(
+        assetIds.map(async (assetId) => {
+          try {
+            holderByAsset.set(assetId, await indexer.getAssetHolder(assetId));
+          } catch {
+            /* Keep the sale record for this card. */
+          }
+        })
+      );
+    }
+    const rows = snapshot.rows.map((row) => {
+      const onChain = row.assetId ? holderByAsset.get(row.assetId) : null;
+      const holder = onChain || row.adoptionHolder || null;
+      return {
+        tokenId: row.tokenId,
+        pal: row.pal,
+        name: row.name,
+        holo: row.holo,
+        xp: row.xp,
+        level: row.level,
+        title: row.title,
+        wins: row.wins,
+        losses: row.losses,
+        bestStreak: row.bestStreak,
+        holder,
+      };
+    });
+
+    rows.sort(
+      (a, b) =>
+        b.xp - a.xp || b.wins - a.wins || b.bestStreak - a.bestStreak || a.tokenId - b.tokenId
+    );
+    const cards = rows.slice(0, LEADERBOARD_CARDS).map((row, index) => ({ rank: index + 1, ...row }));
+
+    const seedByWallet = await store.withLock(() => {
+      ensureProgress();
+      const map = new Map();
+      for (const row of rows) {
+        if (row.holder && !map.has(row.holder)) {
+          map.set(row.holder, whole(store.state.profiles?.[row.holder]?.seeds));
+        }
+      }
+      return map;
+    });
+
+    const wallets = new Map();
+    for (const row of rows) {
+      if (!row.holder) continue;
+      let wallet = wallets.get(row.holder);
+      if (!wallet) {
+        wallet = {
+          address: row.holder,
+          cards: 0,
+          xp: 0,
+          wins: 0,
+          losses: 0,
+          bestLevel: 1,
+          bestStreak: 0,
+          seeds: seedByWallet.get(row.holder) || 0,
+        };
+        wallets.set(row.holder, wallet);
+      }
+      wallet.cards += 1;
+      wallet.xp += row.xp;
+      wallet.wins += row.wins;
+      wallet.losses += row.losses;
+      wallet.bestLevel = Math.max(wallet.bestLevel, row.level);
+      wallet.bestStreak = Math.max(wallet.bestStreak, row.bestStreak);
+    }
+    const topWallets = [...wallets.values()]
+      .sort(
+        (a, b) =>
+          b.xp - a.xp || b.wins - a.wins || b.cards - a.cards || String(a.address || '').localeCompare(String(b.address || ''))
+      )
+      .slice(0, LEADERBOARD_WALLETS)
+      .map((wallet, index) => ({ rank: index + 1, ...wallet }));
+
+    return { mode: 'real', updatedAt: new Date(snapshot.at).toISOString(), cards, wallets: topWallets };
   }
 
-  async function progressFor(rawMode, rawAddress = null) {
-    const mode = normalizeMode(rawMode);
+  async function progressFor(rawAddress = null) {
     const owner = String(rawAddress || '').trim();
     const result = await store.withLock(async () => {
       ensureProgress();
       const at = now();
       const progress = {};
       for (const [key, raw] of Object.entries(store.state.progress)) {
-        let tokenId;
-        if (mode === 'demo') {
-          if (!key.startsWith('demo:')) continue;
-          tokenId = Number(key.slice(5));
-        } else {
-          if (key.startsWith('demo:')) continue;
-          tokenId = Number(key);
-        }
+        if (key.startsWith('demo:')) continue;
+        const tokenId = Number(key);
         if (!Number.isInteger(tokenId) || tokenId < 1 || tokenId > collection.total) continue;
-        const includeRun = mode === 'demo' || Boolean(owner && raw.run?.owner === owner);
+        const includeRun = Boolean(owner && raw.run?.owner === owner);
         progress[tokenId] = publicProgress(tokenId, raw, at, includeRun);
       }
-      return { mode, progress };
+      return { mode: 'real', progress };
     });
     // Resume any on-chain update that was still pending when the server
     // restarted or went to sleep.
-    if (mode === 'real') {
-      for (const entry of Object.values(result.progress)) {
-        if (entry.chain?.status === 'pending' && entry.chain.txId) {
-          watchPending(entry.tokenId, entry.chain.txId);
-        } else if (entry.chain?.status === 'failed') {
-          scheduleChainRetry(entry.tokenId, config?.publicBaseUrl || '', 1);
-        }
+    for (const entry of Object.values(result.progress)) {
+      if (entry.chain?.status === 'pending' && entry.chain.txId) {
+        watchPending(entry.tokenId, entry.chain.txId);
+      } else if (entry.chain?.status === 'failed') {
+        scheduleChainRetry(entry.tokenId, config?.publicBaseUrl || '', 1);
       }
     }
     return result;
   }
 
-  async function addXp({ mode: rawMode, address, tokenId: rawTokenId, amount: rawAmount, baseUrl }) {
-    const mode = normalizeMode(rawMode);
+  async function addXp({ address, tokenId: rawTokenId, amount: rawAmount, baseUrl }) {
     const tokenId = parseTokenId(rawTokenId);
     const amount = Number(rawAmount);
     if (!Number.isInteger(amount) || amount <= 0 || amount > MAX_XP_PER_REPORT) {
@@ -870,11 +871,11 @@ export function createBattleManager({
         'BAD_XP_AMOUNT'
       );
     }
-    await validateOwnership(mode, tokenId, address);
+    await validateOwnership(tokenId, address);
 
     const result = await store.withLock(async () => {
       ensureProgress();
-      const key = keyFor(mode, tokenId);
+      const key = keyFor(tokenId);
       const at = now();
       const entry = rawEntry(key);
       throwIfResting(
@@ -922,7 +923,7 @@ export function createBattleManager({
         entry.cooldownUntil = at + holoCooldownMs(LEVEL_COOLDOWN_MS, collection.getToken(tokenId)?.holo);
         cooldownStarted = true;
       }
-      if (levelUp && mode === 'real') {
+      if (levelUp) {
         entry.chain = {
           status: 'pending',
           txId: null,
@@ -942,12 +943,12 @@ export function createBattleManager({
       confirmedRound: null,
       error: null,
     };
-    if (mode === 'real' && result.levelUp) {
-      chain = await syncChain('real', tokenId, baseUrl);
+    if (result.levelUp) {
+      chain = await syncChain(tokenId, baseUrl);
     }
-    const progress = await entryFor(mode, tokenId);
+    const progress = await entryFor(tokenId);
     return {
-      mode,
+      mode: 'real',
       tokenId,
       gained: result.accepted,
       levelUp: result.levelUp,
@@ -957,15 +958,14 @@ export function createBattleManager({
     };
   }
 
-  async function fight({ mode: rawMode, address, tokenId: rawTokenId, baseUrl }) {
-    const mode = normalizeMode(rawMode);
+  async function fight({ address, tokenId: rawTokenId, baseUrl }) {
     const tokenId = parseTokenId(rawTokenId);
-    await validateOwnership(mode, tokenId, address);
+    await validateOwnership(tokenId, address);
     const playerToken = collection.getToken(tokenId);
 
     const result = await store.withLock(async () => {
       ensureProgress();
-      const key = keyFor(mode, tokenId);
+      const key = keyFor(tokenId);
       const at = now();
       const entry = rawEntry(key);
       throwIfResting(
@@ -995,21 +995,19 @@ export function createBattleManager({
       entry.bestStreak = Math.max(whole(entry.bestStreak), entry.streak, before.bestStreak);
       entry.battleCooldownUntil = at + holoCooldownMs(BATTLE_COOLDOWN_MS, playerToken.holo);
       entry.updatedAt = new Date(at).toISOString();
-      entry.chain = mode === 'real'
-        ? {
-            status: 'pending',
-            txId: null,
-            confirmedRound: null,
-            error: null,
-            at: new Date(at).toISOString(),
-          }
-        : { status: 'skipped', txId: null, confirmedRound: null, error: null, at: null };
+      entry.chain = {
+        status: 'pending',
+        txId: null,
+        confirmedRound: null,
+        error: null,
+        at: new Date(at).toISOString(),
+      };
       store.state.progress[key] = entry;
       await store.save();
       const after = publicProgress(tokenId, entry, at);
       return {
         battleId: crypto.randomUUID(),
-        mode,
+        mode: 'real',
         won: simulation.won,
         enemyLevel,
         player: publicFighter(playerFighter),
@@ -1022,7 +1020,7 @@ export function createBattleManager({
     });
 
     let seedReward = { amount: 0, balance: null, error: null };
-    if (mode === 'real' && result.won) {
+    if (result.won) {
       try {
         if (!seeds) throw new Error('Seed rewards are not set up.');
         const winSeeds = battleWinSeedsForLevel(result.player.level);
@@ -1036,25 +1034,24 @@ export function createBattleManager({
         };
       }
     }
-    const chain = await syncChain(mode, tokenId, baseUrl);
-    const progress = await entryFor(mode, tokenId);
+    const chain = await syncChain(tokenId, baseUrl);
+    const progress = await entryFor(tokenId);
     return { ...result, seedReward, progress, chain };
   }
 
-  async function saveRun({ mode: rawMode, address, tokenId: rawTokenId, run: rawRun }) {
-    const mode = normalizeMode(rawMode);
+  async function saveRun({ address, tokenId: rawTokenId, run: rawRun }) {
     const tokenId = parseTokenId(rawTokenId);
     const incoming = cleanRun(rawRun);
     if (!incoming) throw new AppError(400, 'Run state is not valid.', 'BAD_RUN');
-    await validateOwnership(mode, tokenId, address);
-    const owner = ownerForRun(mode, address);
+    await validateOwnership(tokenId, address);
+    const owner = ownerForRun(address);
     const incomingRunId = rawRun && typeof rawRun.runId === 'string'
       ? rawRun.runId.trim().slice(0, RUN_ID_MAX)
       : '';
 
     return store.withLock(async () => {
       ensureProgress();
-      const key = keyFor(mode, tokenId);
+      const key = keyFor(tokenId);
       const at = now();
       const iso = new Date(at).toISOString();
       const entry = rawEntry(key);
@@ -1071,7 +1068,7 @@ export function createBattleManager({
         if (!sameRun || livesGrew || stageFell || stageJumped) {
           // A live run cannot be replaced, refilled, rolled back or jumped ahead.
           return {
-            mode,
+            mode: 'real',
             tokenId,
             stale: true,
             run: publicRun(existing),
@@ -1119,7 +1116,7 @@ export function createBattleManager({
       store.state.progress[key] = entry;
       await store.save();
       return {
-        mode,
+        mode: 'real',
         tokenId,
         stale: false,
         run: publicRun(stored),
@@ -1128,15 +1125,14 @@ export function createBattleManager({
     });
   }
 
-  async function reportRunLost({ mode: rawMode, address, tokenId: rawTokenId }) {
-    const mode = normalizeMode(rawMode);
+  async function reportRunLost({ address, tokenId: rawTokenId }) {
     const tokenId = parseTokenId(rawTokenId);
-    await validateOwnership(mode, tokenId, address);
-    const owner = ownerForRun(mode, address);
+    await validateOwnership(tokenId, address);
+    const owner = ownerForRun(address);
 
     const runCooldownUntil = await store.withLock(async () => {
       ensureProgress();
-      const key = keyFor(mode, tokenId);
+      const key = keyFor(tokenId);
       const at = now();
       const entry = rawEntry(key);
       const hasRun = Boolean(
@@ -1162,9 +1158,9 @@ export function createBattleManager({
       return entry.runCooldownUntil;
     });
 
-    const progress = await entryFor(mode, tokenId);
+    const progress = await entryFor(tokenId);
     return {
-      mode,
+      mode: 'real',
       tokenId,
       runCooldownUntil: new Date(runCooldownUntil).toISOString(),
       progress,

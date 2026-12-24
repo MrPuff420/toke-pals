@@ -7,8 +7,8 @@ function shortAddress(address, head = 6, tail = 4) {
   return `${address.slice(0, head)}…${address.slice(-tail)}`;
 }
 
-async function fetchBoard(mode) {
-  const response = await fetch(`/api/leaderboard?mode=${mode}`, { cache: 'no-store' });
+async function fetchBoard() {
+  const response = await fetch('/api/leaderboard', { cache: 'no-store' });
   let payload = null;
   try {
     payload = await response.json();
@@ -21,18 +21,11 @@ async function fetchBoard(mode) {
   return payload;
 }
 
-function HolderLine({ holder, demo, explorer, address }) {
-  if (demo) {
-    return (
-      <span className="leader-holder">
-        Holder: <b>Demo box</b>
-      </span>
-    );
-  }
+function HolderLine({ holder, explorer, address }) {
   if (!holder) {
     return (
       <span className="leader-holder">
-        Holder: <b>No wallet record</b>
+        Holder: <b>No on-chain holder found</b>
       </span>
     );
   }
@@ -52,7 +45,7 @@ function HolderLine({ holder, demo, explorer, address }) {
   );
 }
 
-export default function Leaderboard({ tokens = [], mode = 'real', config = null, address = null }) {
+export default function Leaderboard({ tokens = [], config = null, address = null }) {
   const [board, setBoard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -70,7 +63,7 @@ export default function Leaderboard({ tokens = [], mode = 'real', config = null,
     let live = true;
     setLoading(true);
     setError(null);
-    fetchBoard(mode)
+    fetchBoard()
       .then((data) => {
         if (!live) return;
         setBoard(data);
@@ -84,11 +77,10 @@ export default function Leaderboard({ tokens = [], mode = 'real', config = null,
     return () => {
       live = false;
     };
-  }, [mode, refreshTick]);
+  }, [refreshTick]);
 
   const cards = board?.cards || [];
   const wallets = board?.wallets || [];
-  const demo = mode === 'demo';
 
   return (
     <section className="leaderboard" aria-labelledby="leaders-title">
@@ -96,9 +88,8 @@ export default function Leaderboard({ tokens = [], mode = 'real', config = null,
         <span className="kicker">Leaderboard</span>
         <h2 id="leaders-title">Top cards and their wallet holders.</h2>
         <p className="section-lead">
-          Cards are ranked by Mastery XP from Sticker Fling and AI battles. Each card shows the wallet that
-          holds it. Wallets are ranked by the total XP of their cards.
-          {demo ? ' Demo cards share the demo box.' : ''}
+          Cards are ranked by Mastery XP from Sticker Fling and AI battles. Each card shows the wallet
+          that holds it on chain now. Wallets are ranked by the total XP of their cards.
         </p>
         <button
           type="button"
@@ -131,7 +122,7 @@ export default function Leaderboard({ tokens = [], mode = 'real', config = null,
                 {cards.map((card) => {
                   const token = byId.get(card.tokenId);
                   const art = token?.thumb || token?.image || '';
-                  const you = !demo && address && card.holder === address;
+                  const you = Boolean(address) && card.holder === address;
                   return (
                     <li key={card.tokenId} className={`leader-row rank-${card.rank} ${you ? 'is-you' : ''}`}>
                       <span className="leader-rank" aria-label={`Rank ${card.rank}`}>
@@ -148,7 +139,7 @@ export default function Leaderboard({ tokens = [], mode = 'real', config = null,
                         <span>
                           Lv {card.level} · {card.title}
                         </span>
-                        <HolderLine holder={card.holder} demo={demo} explorer={explorer} address={address} />
+                        <HolderLine holder={card.holder} explorer={explorer} address={address} />
                       </span>
                       <span className="leader-meta">
                         <span>XP {card.xp}</span>
@@ -175,18 +166,17 @@ export default function Leaderboard({ tokens = [], mode = 'real', config = null,
             {wallets.length > 0 && (
               <ol className="leader-list">
                 {wallets.map((wallet) => {
-                  const key = wallet.demo ? 'demo' : wallet.address;
-                  const you = !wallet.demo && address && wallet.address === address;
-                  const label = wallet.demo ? 'Demo box' : shortAddress(wallet.address);
+                  const you = Boolean(address) && wallet.address === address;
+                  const label = shortAddress(wallet.address);
                   return (
-                    <li key={key} className={`leader-row rank-${wallet.rank} ${you ? 'is-you' : ''}`}>
+                    <li key={wallet.address} className={`leader-row rank-${wallet.rank} ${you ? 'is-you' : ''}`}>
                       <span className="leader-rank" aria-label={`Rank ${wallet.rank}`}>
                         {wallet.rank}
                       </span>
                       <span className="leader-card-main">
                         <strong>
-                          {wallet.demo || !explorer ? (
-                            <b title={wallet.address || 'Demo box'}>{label}</b>
+                          {!explorer ? (
+                            <b title={wallet.address}>{label}</b>
                           ) : (
                             <a
                               href={`${explorer}/account/${wallet.address}`}

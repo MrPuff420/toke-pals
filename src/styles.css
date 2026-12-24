@@ -238,8 +238,6 @@ button {
 }
 
 .chip-net .dot { background: var(--cyan); }
-.chip-demo { background: var(--yellow); color: var(--ink); }
-.chip-demo .dot { background: var(--pink); }
 
 .wallet-wrap { position: relative; }
 .wallet-avatar {
@@ -270,22 +268,6 @@ button {
 
 .wallet-full { font-family: var(--font-mono); font-size: 0.68rem; word-break: break-all; opacity: 0.8; }
 .wallet-menu-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.82rem; font-weight: 600; }
-
-/* ---------- demo bar ---------- */
-.demo-bar { background: var(--yellow); color: var(--ink); border-bottom: 3px solid var(--ink); }
-.demo-bar-inner {
-  max-width: 1220px;
-  margin: 0 auto;
-  padding: 9px 24px;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  font-size: 0.84rem;
-}
-.demo-bar p { margin: 0; flex: 1 1 320px; }
-.demo-bar-actions { display: flex; align-items: center; gap: 14px; }
-.demo-bar .btn-ink { box-shadow: 0 4px 0 rgba(15, 9, 34, 0.5); }
 
 /* ---------- hero ---------- */
 .hero {
@@ -1492,7 +1474,6 @@ button {
   font-size: 0.84rem;
   line-height: 1.5;
 }
-.ownership-box.is-demo { background: #d9f2ff; }
 .ownership-box p { margin: 0; }
 .ownership-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 .ownership-badge {
@@ -1655,7 +1636,7 @@ button {
   .pod-sticker { display: none; }
   .brand-sub { display: none; }
   .brand-badge { width: 40px; height: 40px; }
-  .chip-net, .chip-demo { display: none; }
+  .chip-net { display: none; }
   .modal-info { padding: 20px 18px 22px; }
   .modal { max-height: calc(100vh - 20px); }
   .modal-backdrop { padding: 10px; }

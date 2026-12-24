@@ -74,7 +74,6 @@ function initialSubTabs() {
 }
 
 const pad = (n) => String(n).padStart(3, '0');
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function shortAddress(address, head = 5, tail = 4) {
   if (!address) return '';
@@ -110,14 +109,6 @@ function formatDate(iso) {
     });
   } catch {
     return '';
-  }
-}
-
-function readStoredMode() {
-  try {
-    return localStorage.getItem('nug-mode') === 'demo' ? 'demo' : 'real';
-  } catch {
-    return 'real';
   }
 }
 
@@ -367,7 +358,7 @@ function SubTabs({ parentKey, label, tabs, active, badges, onSelect, onKeyDown }
   );
 }
 
-function Header({ config, mode, address, connecting, balance, seedTotal, tab, onSelectTab, onConnect, onDisconnect }) {
+function Header({ config, address, connecting, balance, seedTotal, tab, onSelectTab, onConnect, onDisconnect }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef(null);
@@ -437,13 +428,9 @@ function Header({ config, mode, address, connecting, balance, seedTotal, tab, on
         </nav>
 
         <div className="top-actions">
-          {mode === 'demo' ? (
-            <span className="chip chip-demo"><span className="dot" /> Demo</span>
-          ) : (
-            <span className="chip chip-net" title={`Connected to Algorand ${config.network.label}`}>
-              <span className="dot" /> {config.network.label}
-            </span>
-          )}
+          <span className="chip chip-net" title={`Connected to Algorand ${config.network.label}`}>
+            <span className="dot" /> {config.network.label}
+          </span>
 
           {address ? (
             <div className="wallet-wrap" ref={menuRef}>
@@ -502,24 +489,6 @@ function Header({ config, mode, address, connecting, balance, seedTotal, tab, on
   );
 }
 
-function DemoBar({ state, mintBusy, onReset, onExit }) {
-  return (
-    <div className="demo-bar" role="status">
-      <div className="demo-bar-inner">
-        <p><strong>Demo mode.</strong> Pals are saved on this server only. No wallet, no ALGO, no chain.</p>
-        <div className="demo-bar-actions">
-          <button type="button" className="text-btn" onClick={onReset} disabled={mintBusy || !state?.minted}>
-            Reset demo
-          </button>
-          <button type="button" className="btn btn-sm btn-ink" onClick={onExit} disabled={mintBusy}>
-            Exit demo
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function Marquee({ items }) {
   return (
     <div className="marquee" aria-hidden="true">
@@ -545,7 +514,6 @@ const HELLOS = ['draw me?', 'pick me?', 'got any snacks?', 'good vibes only', 'p
 
 function PalPod({
   config,
-  mode,
   state,
   token,
   mint,
@@ -562,7 +530,6 @@ function PalPod({
   onMint,
   onConnect,
   onRefreshBalance,
-  onTryDemo,
 }) {
   const [reaction, setReaction] = useState(null);
   const [bubble, setBubble] = useState(null);
@@ -578,11 +545,10 @@ function PalPod({
   const percentLabel = minted === 0 ? '0' : percent >= 100 ? '100' : percent.toFixed(1);
   const busy = mint.step !== 'idle';
   const inProgress = Boolean(state?.inProgress) && !busy;
-  const demo = mode === 'demo';
   const sale = saleInfoForConfig(config);
   const price = sale.priceAlgo;
   const requiredAlgo = Number(config.requiredSpendableMicroAlgos) / 1_000_000;
-  const salesOpen = demo || Boolean(config.sale?.ready);
+  const salesOpen = Boolean(config.sale?.ready);
 
   useEffect(() => {
     setReaction(null);
@@ -612,11 +578,9 @@ function PalPod({
   else if (busy) {
     if (mint.step === 'preparing') label = 'Drawing a pal…';
     else if (mint.step === 'signing') label = 'Approve in your wallet…';
-    else if (demo) label = 'Tucking it in…';
     else label = 'Confirming on-chain…';
   } else if (soldOut) label = 'All 420 adopted';
   else if (inProgress) label = 'Purchase in progress…';
-  else if (demo) label = 'Adopt a random pal · demo';
   else if (!salesOpen) label = 'Sales open soon';
   else if (urlTooLong) label = 'Real sales need a shorter URL';
   else if (!address) label = connecting ? 'Connecting…' : 'Connect wallet to adopt';
@@ -629,19 +593,14 @@ function PalPod({
     busy ||
     soldOut ||
     inProgress ||
-    (demo ? false : !salesOpen || urlTooLong || connecting || checkingWallet || (Boolean(address) && insufficient));
+    !salesOpen || urlTooLong || connecting || checkingWallet || (Boolean(address) && insufficient);
 
   let helper = null;
-  if (!demo && !soldOut) {
+  if (!soldOut) {
     if (!salesOpen) {
       helper = (
         <div className="pod-helper">
           <span>Sales are not open yet. The pals are being minted to the treasury. Check back soon.</span>
-          {config.demoEnabled && (
-            <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
-              Try demo mode without a wallet →
-            </button>
-          )}
         </div>
       );
     } else if (urlTooLong) {
@@ -651,11 +610,6 @@ function PalPod({
             One approval = one pal. You pay {price} ALGO to the treasury. 0.1 ALGO stays locked as the NFT
             minimum. 0.002 ALGO network fees.
           </span>
-          {config.demoEnabled && (
-            <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
-              Try demo mode without a wallet →
-            </button>
-          )}
         </div>
       );
     } else if (!address) {
@@ -665,11 +619,6 @@ function PalPod({
             You need Pera Wallet and {requiredAlgo} ALGO spendable to buy: {price} ALGO for the pal, 0.1 ALGO
             locked for the NFT and 0.002 ALGO fees.
           </span>
-          {config.demoEnabled && (
-            <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
-              Try demo mode without a wallet →
-            </button>
-          )}
         </div>
       );
     } else {
@@ -713,20 +662,9 @@ function PalPod({
               wallet as the NFT minimum. 0.002 ALGO network fees.
             </span>
           )}
-          {config.demoEnabled && (
-            <button type="button" className="text-btn" onClick={onTryDemo} disabled={busy}>
-              Try demo mode instead →
-            </button>
-          )}
         </div>
       );
     }
-  } else if (demo && !soldOut) {
-    helper = (
-      <div className="pod-helper">
-        <span className="cost-note">No wallet needed. Each demo mint draws a random pal and saves it on this server.</span>
-      </div>
-    );
   }
 
   const hello = token ? HELLOS[token.id % HELLOS.length] : '';
@@ -809,7 +747,7 @@ function PalPod({
           <p className="pod-next">
             {percentLabel}% of 420 · {soldOut ? 'All pals adopted' : `${remaining} pals still in the box`}
           </p>
-          {!soldOut && !demo && (
+          {!soldOut && (
             <p className="pod-next price-next">
               {sale.leftAtPrice} {sale.leftAtPrice === 1 ? 'pal' : 'pals'} left at {price} ALGO
               {sale.nextPriceAlgo === null ? ' · top price' : ` · next price ${sale.nextPriceAlgo} ALGO`}
@@ -823,10 +761,10 @@ function PalPod({
             </div>
           )}
 
-          {!soldOut && mode === 'real' && urlTooLong && (
+          {!soldOut && urlTooLong && (
             <div className="notice notice-warn">
-              Real sales need a shorter https address: the metadata link is {assetUrlBytes} bytes and
-              Algorand allows {maxUrlBytes}. Set <code>PUBLIC_BASE_URL</code> or use demo mode.
+              Sales need a shorter https address: the metadata link is {assetUrlBytes} bytes and
+              Algorand allows {maxUrlBytes}. Set <code>PUBLIC_BASE_URL</code> to a shorter https address.
             </div>
           )}
 
@@ -835,7 +773,7 @@ function PalPod({
               <span className="soldout-icon" aria-hidden="true"><Mascot size={34} /></span>
               <div>
                 <strong>All 420 pals found a home.</strong>
-                <span>{demo ? 'Reset the demo to fill the box again.' : 'The box is empty. Thanks for playing!'}</span>
+                <span>The box is empty. Thanks for playing!</span>
               </div>
             </div>
           ) : (
@@ -851,22 +789,14 @@ function PalPod({
                 <div className="success-box" role="status">
                   <img className="success-art" src={lastMinted.tokenData?.image || `/a/${lastMinted.token}.png`} alt="" width="56" height="56" />
                   <div className="success-copy">
-                    <span className="label label-success">
-                      {lastMinted.demo ? 'Demo adoption complete' : 'Yours on-chain'}
+                    <span className="label label-success">Yours on-chain</span>
+                    <strong>Toke Pal #{pad(lastMinted.token)} is yours</strong>
+                    <span>
+                      ASA #{lastMinted.assetId} ·{' '}
+                      <a href={`${config.network.explorerBase}/asset/${lastMinted.assetId}`} target="_blank" rel="noreferrer">
+                        View on explorer <ArrowIcon size={11} />
+                      </a>
                     </span>
-                    <strong>
-                      Toke Pal #{pad(lastMinted.token)} {lastMinted.demo ? 'is in the demo box' : 'is yours'}
-                    </strong>
-                    {lastMinted.demo ? (
-                      <span>No transaction was sent. Reset the demo any time.</span>
-                    ) : (
-                      <span>
-                        ASA #{lastMinted.assetId} ·{' '}
-                        <a href={`${config.network.explorerBase}/asset/${lastMinted.assetId}`} target="_blank" rel="noreferrer">
-                          View on explorer <ArrowIcon size={11} />
-                        </a>
-                      </span>
-                    )}
                   </div>
                 </div>
               )}
@@ -1163,7 +1093,7 @@ function PalDex({
           {filter === 'minted' ? (
             <>
               <h3>No pals adopted yet.</h3>
-              <p>{state?.mode === 'demo' ? 'Try a demo mint to see how the draw works.' : 'Adopt a random pal to start your box.'}</p>
+              <p>Adopt a random pal to start your box.</p>
             </>
           ) : (
             <>
@@ -1259,7 +1189,6 @@ function PalModal({
   progress,
   state,
   config,
-  mode,
   address,
   connecting,
   balanceLoading,
@@ -1271,16 +1200,14 @@ function PalModal({
   onClose,
   onMint,
   onConnect,
-  onTryDemo,
   onPlay,
 }) {
   const closeRef = useRef(null);
-  const demo = mode === 'demo';
   const explorer = config.network.explorerBase;
   const sale = saleInfoForConfig(config);
   const cost = sale.priceAlgo;
   const requiredAlgo = Number(config.requiredSpendableMicroAlgos) / 1_000_000;
-  const salesOpen = demo || Boolean(config.sale?.ready);
+  const salesOpen = Boolean(config.sale?.ready);
   const moveInfo = signatureMoveFor(token.palSlug);
   const twistInfo = twistForStrain(token.strain);
   const cardMastery = levelForXp(mastery?.[token.id] || 0);
@@ -1301,26 +1228,21 @@ function PalModal({
 
   let cta = null;
   if (!record && !state?.soldOut) {
-    if (!demo && urlTooLong) {
+    if (urlTooLong) {
       cta = (
         <div className="modal-note">
           <span className="label">Public URL too long</span>
           <p>
-            Real minting needs a metadata link of {maxUrlBytes} bytes or less. This address makes it{' '}
+            Minting needs a metadata link of {maxUrlBytes} bytes or less. This address makes it{' '}
             {assetUrlBytes} bytes. Set <code>PUBLIC_BASE_URL</code> to a shorter https address first.
           </p>
-          {config.demoEnabled && (
-            <button type="button" className="text-btn" onClick={onTryDemo}>Try the demo instead →</button>
-          )}
         </div>
       );
     } else {
       let label;
       let disabled = mintBusy || state?.inProgress;
       let action = onMint;
-      if (demo) {
-        label = mintBusy ? 'Adopting…' : 'Adopt a random pal · demo';
-      } else if (!salesOpen) {
+      if (!salesOpen) {
         label = 'Sales open soon';
         disabled = true;
       } else if (!address) {
@@ -1343,13 +1265,11 @@ function PalModal({
             Still in the box. Each mint draws a random pal, so you may draw this one or any other pal
             still inside.
           </p>
-          {!demo && (
-            <p className="modal-hint">
-              {sale.leftAtPrice} {sale.leftAtPrice === 1 ? 'pal' : 'pals'} left at {sale.priceAlgo} ALGO.
-              {sale.nextPriceAlgo === null ? ' Top price is active.' : ` Next price: ${sale.nextPriceAlgo} ALGO.`}
-            </p>
-          )}
-          {!demo && address && !balanceLoading && insufficient && (
+          <p className="modal-hint">
+            {sale.leftAtPrice} {sale.leftAtPrice === 1 ? 'pal' : 'pals'} left at {sale.priceAlgo} ALGO.
+            {sale.nextPriceAlgo === null ? ' Top price is active.' : ` Next price: ${sale.nextPriceAlgo} ALGO.`}
+          </p>
+          {address && !balanceLoading && insufficient && (
             <p className="modal-hint modal-hint-warn">
               Add at least {requiredAlgo} ALGO spendable first.{' '}
               {config.network.faucetUrl && (
@@ -1382,7 +1302,7 @@ function PalModal({
 
         <div className="modal-info">
           <span className="kicker">
-            {record ? (record.mode === 'demo' ? 'Demo adoption' : `Owned on ${config.network.label}`) : `Toke Pal #${pad(token.id)}`}
+            {record ? `Owned on ${config.network.label}` : `Toke Pal #${pad(token.id)}`}
           </span>
           <h2 id="pal-modal-title">{token.pal}</h2>
           <p className="modal-desc">{token.description}</p>
@@ -1461,37 +1381,33 @@ function PalModal({
           {cta}
 
           {record && (
-            <div className={`ownership-box ${record.mode === 'demo' ? 'is-demo' : ''}`}>
+            <div className="ownership-box">
               <div className="ownership-head">
-                <span className="label">{record.mode === 'demo' ? 'Demo record' : 'On-chain record'}</span>
-                <span className="ownership-badge">{record.mode === 'demo' ? 'Not on chain' : 'Adopted'}</span>
+                <span className="label">On-chain record</span>
+                <span className="ownership-badge">Adopted</span>
               </div>
-              {record.mode === 'demo' ? (
-                <p>This demo adoption is saved on this server only. No wallet was charged and no transaction was sent.</p>
-              ) : (
-                <dl className="record-list">
-                  <div>
-                    <dt>Asset ID</dt>
-                    <dd><a href={`${explorer}/asset/${record.assetId}`} target="_blank" rel="noreferrer">ASA #{record.assetId} <ArrowIcon size={11} /></a></dd>
-                  </div>
-                  <div>
-                    <dt>Transaction</dt>
-                    <dd><a href={`${explorer}/transaction/${record.txId}`} target="_blank" rel="noreferrer">{shortAddress(record.txId, 8, 6)} <ArrowIcon size={11} /></a></dd>
-                  </div>
-                  <div>
-                    <dt>Owner</dt>
-                    <dd><a href={`${explorer}/account/${record.owner}`} target="_blank" rel="noreferrer">{shortAddress(record.owner, 6, 6)} <ArrowIcon size={11} /></a></dd>
-                  </div>
-                  <div>
-                    <dt>Adopted</dt>
-                    <dd>{formatDate(record.mintedAt)}</dd>
-                  </div>
-                  <div>
-                    <dt>Metadata</dt>
-                    <dd><a href={`/m/${token.id}.json`} target="_blank" rel="noreferrer">ARC-3 JSON <ArrowIcon size={11} /></a></dd>
-                  </div>
-                </dl>
-              )}
+              <dl className="record-list">
+                <div>
+                  <dt>Asset ID</dt>
+                  <dd><a href={`${explorer}/asset/${record.assetId}`} target="_blank" rel="noreferrer">ASA #{record.assetId} <ArrowIcon size={11} /></a></dd>
+                </div>
+                <div>
+                  <dt>Transaction</dt>
+                  <dd><a href={`${explorer}/transaction/${record.txId}`} target="_blank" rel="noreferrer">{shortAddress(record.txId, 8, 6)} <ArrowIcon size={11} /></a></dd>
+                </div>
+                <div>
+                  <dt>Owner</dt>
+                  <dd><a href={`${explorer}/account/${record.owner}`} target="_blank" rel="noreferrer">{shortAddress(record.owner, 6, 6)} <ArrowIcon size={11} /></a></dd>
+                </div>
+                <div>
+                  <dt>Adopted</dt>
+                  <dd>{formatDate(record.mintedAt)}</dd>
+                </div>
+                <div>
+                  <dt>Metadata</dt>
+                  <dd><a href={`/m/${token.id}.json`} target="_blank" rel="noreferrer">ARC-3 JSON <ArrowIcon size={11} /></a></dd>
+                </div>
+              </dl>
             </div>
           )}
 
@@ -1711,7 +1627,6 @@ function Footer({ config }) {
 export default function App() {
   const [config, setConfig] = useState(null);
   const [collection, setCollection] = useState(null);
-  const [mode, setMode] = useState(readStoredMode);
   const [state, setState] = useState(null);
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState(null);
@@ -1747,8 +1662,8 @@ export default function App() {
     setToast({ id: Date.now() + Math.random(), type, message, ...extra });
   }, []);
 
-  const loadState = useCallback(async (targetMode) => {
-    const next = await api(`/api/state?mode=${targetMode}`);
+  const loadState = useCallback(async () => {
+    const next = await api('/api/state');
     setState(next);
     return next;
   }, []);
@@ -1780,12 +1695,10 @@ export default function App() {
       try {
         const configQuery = encodeURIComponent(window.location.origin);
         const [cfg, col] = await Promise.all([api(`/api/config?base=${configQuery}`), api('/api/collection')]);
-        const initialMode = readStoredMode() === 'demo' && cfg.demoEnabled ? 'demo' : 'real';
-        const initial = await api(`/api/state?mode=${initialMode}`);
+        const initial = await api('/api/state');
         if (cancelled) return;
         setConfig(cfg);
         setCollection(col);
-        setMode(initialMode);
         setState(initial);
         const requested = Number(new URLSearchParams(window.location.search).get('nug'));
         if (Number.isInteger(requested) && requested >= 1 && requested <= col.tokens.length) {
@@ -1820,9 +1733,9 @@ export default function App() {
     loadBalance();
   }, [loadBalance]);
 
-  // Real mints: also read which Toke Pal assets the wallet holds on chain.
+  // Also read which Toke Pal assets the wallet holds on chain.
   useEffect(() => {
-    if (mode !== 'real' || !address) {
+    if (!address) {
       setHoldings({ address: null, tokenIds: [], loaded: false });
       return undefined;
     }
@@ -1837,7 +1750,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [mode, address, state?.minted]);
+  }, [address, state?.minted]);
 
   const applyProgressEntry = useCallback((id, entry) => {
     if (!id || !entry) return;
@@ -1852,10 +1765,10 @@ export default function App() {
     });
   }, []);
 
-  const loadProgress = useCallback(async (targetMode) => {
+  const loadProgress = useCallback(async () => {
     try {
-      const ownerQuery = targetMode === 'real' && address ? `&address=${encodeURIComponent(address)}` : '';
-      const data = await api(`/api/progress?mode=${targetMode}${ownerQuery}`);
+      const ownerQuery = address ? `?address=${encodeURIComponent(address)}` : '';
+      const data = await api(`/api/progress${ownerQuery}`);
       const map = data?.progress && typeof data.progress === 'object' ? data.progress : {};
       setProgress(map);
       setMastery((prev) => {
@@ -1894,9 +1807,8 @@ export default function App() {
       const gained = Math.max(0, Math.floor(Number(amount) || 0));
       if (!id || !gained) return;
       adjustMastery(id, gained);
-      if (mode === 'real' && !address) return;
-      const payload = { mode, tokenId: id, amount: gained, baseUrl: window.location.origin };
-      if (mode === 'real') payload.address = address;
+      if (!address) return;
+      const payload = { tokenId: id, amount: gained, baseUrl: window.location.origin, address };
       const send = () =>
         api('/api/progress/xp', { method: 'POST', body: JSON.stringify(payload) })
           .then((result) => {
@@ -1909,22 +1821,21 @@ export default function App() {
           .catch((err) => {
             if (err?.code === 'CARD_COOLDOWN' || err?.code === 'RUN_COOLDOWN') {
               adjustMastery(id, -gained);
-              loadProgress(mode);
+              loadProgress();
               showToast('error', err.message || 'This card is resting.');
             }
             /* Keep local progress if the server is unavailable. */
           });
       xpQueueRef.current = xpQueueRef.current.then(send, send);
     },
-    [mode, address, adjustMastery, applyProgressEntry, loadProgress, showToast]
+    [address, adjustMastery, applyProgressEntry, loadProgress, showToast]
   );
 
   const handleRunSave = useCallback(
     (id, run) => {
       if (!id || !run) return Promise.resolve(null);
-      if (mode === 'real' && !address) return Promise.resolve(null);
-      const payload = { mode, tokenId: id, run };
-      if (mode === 'real') payload.address = address;
+      if (!address) return Promise.resolve(null);
+      const payload = { tokenId: id, run, address };
       const send = () =>
         api('/api/progress/run', { method: 'POST', body: JSON.stringify(payload) })
           .then((result) => {
@@ -1936,7 +1847,7 @@ export default function App() {
             if (err?.status && err.status >= 400 && err.status < 500) {
               // The server refused this run (resting or invalid). Resync and
               // stop retrying; only network errors are retried.
-              loadProgress(mode);
+              loadProgress();
               return { stale: true, run: null, rejected: true, code: err.code || 'RUN_REJECTED' };
             }
             throw err;
@@ -1945,15 +1856,14 @@ export default function App() {
       xpQueueRef.current = request.then(() => undefined, () => undefined);
       return request;
     },
-    [mode, address, applyProgressEntry, loadProgress]
+    [address, applyProgressEntry, loadProgress]
   );
 
   const handleRunLost = useCallback(
     (id) => {
       if (!id) return Promise.resolve(null);
-      if (mode === 'real' && !address) return Promise.resolve(null);
-      const payload = { mode, tokenId: id, baseUrl: window.location.origin };
-      if (mode === 'real') payload.address = address;
+      if (!address) return Promise.resolve(null);
+      const payload = { tokenId: id, baseUrl: window.location.origin, address };
       const send = () =>
         api('/api/progress/run-lost', { method: 'POST', body: JSON.stringify(payload) })
           .then((result) => {
@@ -1963,11 +1873,11 @@ export default function App() {
           .catch((err) => {
             if (err?.code === 'RUN_COOLDOWN' && err?.status && err.status >= 400 && err.status < 500) {
               // The run already ended and the card is resting. Sync and stop.
-              loadProgress(mode);
+              loadProgress();
               return { stale: true, run: null, rejected: true, resting: true, code: err.code };
             }
             if (err?.status && err.status >= 400 && err.status < 500) {
-              loadProgress(mode);
+              loadProgress();
               return { stale: true, run: null, rejected: true, code: err.code || 'RUN_REJECTED' };
             }
             throw err;
@@ -1977,14 +1887,14 @@ export default function App() {
       xpQueueRef.current = request.then(() => undefined, () => undefined);
       return request;
     },
-    [mode, address, applyProgressEntry, loadProgress]
+    [address, applyProgressEntry, loadProgress]
   );
 
   useEffect(() => {
     if (booting) return undefined;
-    loadProgress(mode);
+    loadProgress();
     return undefined;
-  }, [booting, mode, loadProgress]);
+  }, [booting, loadProgress]);
 
   const rememberSeeds = useCallback((targetAddress, seeds) => {
     const value = Math.max(0, Math.floor(Number(seeds) || 0));
@@ -2249,63 +2159,19 @@ export default function App() {
     showToast('info', 'Wallet disconnected.');
   }, [disconnect, showToast]);
 
-  const switchMode = useCallback(
-    async (nextMode) => {
-      if (mintBusyRef.current || nextMode === mode) return;
-      if (nextMode === 'demo' && !config?.demoEnabled) {
-        showToast('error', 'Demo mode is turned off on this server.');
-        return;
-      }
-      setMode(nextMode);
-      setFilter('all');
-      setHangoutFilter('all');
-      setHoloOnly(false);
-      setPage(1);
-      setLastMinted(null);
-      setMint({ step: 'idle', error: null, prepared: null });
-      setState(null);
-      try {
-        localStorage.setItem('nug-mode', nextMode);
-      } catch {
-        /* storage may be unavailable */
-      }
-      try {
-        await loadState(nextMode);
-      } catch (err) {
-        showToast('error', err.message || 'Could not load the mint line.');
-      }
-    },
-    [mode, config, loadState, showToast]
-  );
-
-  const resetDemo = useCallback(async () => {
-    if (!window.confirm('Reset all demo adoptions? This only clears demo records and never touches the chain.')) return;
-    try {
-      const result = await api('/api/demo/reset', { method: 'POST' });
-      setState(result.state);
-      setLastMinted(null);
-      setMint({ step: 'idle', error: null, prepared: null });
-      showToast('info', 'Demo box cleared.');
-    } catch (err) {
-      showToast('error', err.message || 'Could not reset the demo.');
-    }
-  }, [showToast]);
-
   const handleMint = useCallback(async () => {
     if (mintBusyRef.current) return;
     if (!config || !collection || !state || state.soldOut || state.inProgress) return;
 
-    if (mode === 'real') {
-      const bytes = new TextEncoder().encode(
-        new URL('/a/420.png#i', config.metadataBase || window.location.origin).href
-      ).length;
-      if (bytes > (config.assetUrlMaxBytes || 96)) {
-        showToast('error', 'Real minting needs a shorter public URL. Set PUBLIC_BASE_URL or use demo mode.');
-        return;
-      }
+    const bytes = new TextEncoder().encode(
+      new URL('/a/420.png#i', config.metadataBase || window.location.origin).href
+    ).length;
+    if (bytes > (config.assetUrlMaxBytes || 96)) {
+      showToast('error', 'Minting needs a shorter public URL. Set PUBLIC_BASE_URL to a shorter https address.');
+      return;
     }
 
-    if (mode === 'real' && !address) {
+    if (!address) {
       await handleConnect().catch(() => {});
       return;
     }
@@ -2318,88 +2184,72 @@ export default function App() {
     try {
       prepared = await api('/api/mint/prepare', {
         method: 'POST',
-        body: JSON.stringify({ mode, address: address || undefined, baseUrl: window.location.origin }),
+        body: JSON.stringify({ address, baseUrl: window.location.origin }),
       });
-      if (
-        mode === 'real' &&
-        Number(prepared.priceMicroAlgos) !== Number(config.mintCostMicroAlgos)
-      ) {
+      if (Number(prepared.priceMicroAlgos) !== Number(config.mintCostMicroAlgos)) {
         showToast(
           'info',
           `The price is now ${Number(prepared.priceMicroAlgos) / 1_000_000} ALGO. Your wallet shows the current price.`
         );
         loadConfig().catch(() => {});
       }
-      setMint({ step: mode === 'real' ? 'signing' : 'confirming', error: null, prepared });
+      setMint({ step: 'signing', error: null, prepared });
 
-      let response;
-      if (mode === 'real') {
-        let signedTxns;
-        try {
-          signedTxns = await signGroup(prepared, address);
-        } catch (signErr) {
-          await api('/api/mint/cancel', {
-            method: 'POST',
-            body: JSON.stringify({ mode, attemptId: prepared.attemptId }),
-          }).catch(() => {});
-          prepared = null;
-          if (isCancellation(signErr)) {
-            setMint({ step: 'idle', error: null, prepared: null });
-            showToast('info', 'Purchase cancelled. Nothing was sent.');
-            return;
-          }
-          throw new Error(errorText(signErr));
+      let signedTxns;
+      try {
+        signedTxns = await signGroup(prepared, address);
+      } catch (signErr) {
+        await api('/api/mint/cancel', {
+          method: 'POST',
+          body: JSON.stringify({ attemptId: prepared.attemptId }),
+        }).catch(() => {});
+        prepared = null;
+        if (isCancellation(signErr)) {
+          setMint({ step: 'idle', error: null, prepared: null });
+          showToast('info', 'Purchase cancelled. Nothing was sent.');
+          return;
         }
-        setMint({ step: 'confirming', error: null, prepared });
-        response = await api('/api/mint/submit', {
-          method: 'POST',
-          body: JSON.stringify({ mode: 'real', attemptId: prepared.attemptId, signedTxns }),
-        });
-      } else {
-        // Small pause so the demo feels like the real confirm step.
-        await sleep(800);
-        response = await api('/api/mint/submit', {
-          method: 'POST',
-          body: JSON.stringify({ mode: 'demo', attemptId: prepared.attemptId }),
-        });
+        throw new Error(errorText(signErr));
       }
+      setMint({ step: 'confirming', error: null, prepared });
+      const response = await api('/api/mint/submit', {
+        method: 'POST',
+        body: JSON.stringify({ attemptId: prepared.attemptId, signedTxns }),
+      });
 
       const record = response.minted;
       if (response.state) {
         setState(response.state);
       } else {
-        await loadState(mode);
+        await loadState();
       }
       const tokenData = collection.tokens[record.token - 1];
-      const richRecord = { ...record, tokenData, demo: mode === 'demo' };
+      const richRecord = { ...record, tokenData };
       setLastMinted(richRecord);
       setMint({ step: 'idle', error: null, prepared: null });
       setToast({
         id: Date.now() + Math.random(),
         type: 'success',
-        message:
-          mode === 'demo'
-            ? `Demo adoption complete: Toke Pal #${pad(record.token)}.`
-            : `Toke Pal #${pad(record.token)} is yours. Paid ${Number(record.priceMicroAlgos) / 1_000_000} ALGO. ASA #${record.assetId}.`,
+        message: `Toke Pal #${pad(record.token)} is yours. Paid ${Number(record.priceMicroAlgos) / 1_000_000} ALGO. ASA #${record.assetId}.`,
         record: richRecord,
       });
-      if (mode === 'real') loadBalance();
+      loadBalance();
       // The next pal can cost more once this sale moves the ladder.
       loadConfig().catch(() => {});
     } catch (err) {
-      if (prepared && mode === 'real' && err?.code !== 'CONFIRMATION_TIMEOUT') {
+      if (prepared && err?.code !== 'CONFIRMATION_TIMEOUT') {
         await api('/api/mint/cancel', {
           method: 'POST',
-          body: JSON.stringify({ mode, attemptId: prepared.attemptId }),
+          body: JSON.stringify({ attemptId: prepared.attemptId }),
         }).catch(() => {});
       }
       setMint({ step: 'idle', error: err.message || 'The purchase did not finish. Please try again.', prepared: null });
-      loadState(mode).catch(() => {});
+      loadState().catch(() => {});
       loadConfig().catch(() => {});
     } finally {
       mintBusyRef.current = false;
     }
-  }, [address, collection, config, handleConnect, loadBalance, loadConfig, loadState, mode, showToast, signGroup, state]);
+  }, [address, collection, config, handleConnect, loadBalance, loadConfig, loadState, showToast, signGroup, state]);
 
   const selectTab = useCallback((key, options = {}) => {
     let nextTab = key;
@@ -2489,12 +2339,11 @@ export default function App() {
   const tokens = collection?.tokens || [];
   const mintedMap = useMemo(() => new Map((state?.mints || []).map((record) => [record.token, record])), [state]);
 
-  // Cards in the player's box: demo adoptions in demo mode, or the connected
-  // wallet's real mints plus the Toke Pal assets it holds on chain. Transfers
-  // keep working because the chain is the source of truth for holdings.
+  // Cards in the player's box: the connected wallet's mints plus the Toke Pal
+  // assets it holds on chain. Transfers keep working because the chain is the
+  // source of truth for holdings.
   const ownedIds = useMemo(() => {
     if (!state?.mints) return [];
-    if (mode === 'demo') return state.mints.map((record) => record.token);
     if (!address) return [];
     const ids = new Set();
     if (holdings.address === address && holdings.loaded) {
@@ -2507,7 +2356,7 @@ export default function App() {
       }
     }
     return [...ids].sort((a, b) => a - b);
-  }, [state, mode, address, holdings]);
+  }, [state, address, holdings]);
   const ownedSet = useMemo(() => new Set(ownedIds), [ownedIds]);
   const localSeeds = address ? Math.max(0, Math.floor(Number(seedCounts[address]) || 0)) : 0;
   const profileSeeds =
@@ -2536,8 +2385,8 @@ export default function App() {
 
   const required = config ? BigInt(config.requiredSpendableMicroAlgos) : 5102000n;
   const spendable = balance.data ? BigInt(balance.data.spendableMicroAlgos) : null;
-  const insufficient = mode === 'real' && Boolean(address) && spendable !== null && spendable < required;
-  const checkingWallet = mode === 'real' && Boolean(address) && balance.loading && !balance.data;
+  const insufficient = Boolean(address) && spendable !== null && spendable < required;
+  const checkingWallet = Boolean(address) && balance.loading && !balance.data;
   const mintBusy = mint.step !== 'idle';
 
   const handleFilter = (next) => {
@@ -2644,7 +2493,6 @@ export default function App() {
     <div className="app">
       <Header
         config={config}
-        mode={mode}
         address={address}
         connecting={connecting}
         balance={balance}
@@ -2654,9 +2502,6 @@ export default function App() {
         onConnect={handleConnect}
         onDisconnect={handleDisconnect}
       />
-      {mode === 'demo' && (
-        <DemoBar state={state} mintBusy={mintBusy} onReset={resetDemo} onExit={() => switchMode('real')} />
-      )}
 
       <main id="top">
         <section id="hub" className="hub" ref={hubRef} aria-label="Adopt, play, collect and learn">
@@ -2720,7 +2565,6 @@ export default function App() {
                 {featured && (
                   <PalPod
                     config={config}
-                    mode={mode}
                     state={state}
                     token={featured}
                     mint={mint}
@@ -2737,7 +2581,6 @@ export default function App() {
                     onMint={handleMint}
                     onConnect={handleConnect}
                     onRefreshBalance={loadBalance}
-                    onTryDemo={() => switchMode('demo')}
                   />
                 )}
               </div>
@@ -2889,7 +2732,7 @@ export default function App() {
                 playRequest={playRequest}
                 onAdopt={() => selectTab('adopt')}
                 active={tab === 'play' && subTabs.play === 'game'}
-                runScope={`${mode}:${mode === 'demo' ? 'demo' : address || ''}`}
+                runScope={`real:${address || ''}`}
               />
             </div>
             <div
@@ -2904,7 +2747,6 @@ export default function App() {
                 ownedIds={ownedIds}
                 progress={progress}
                 mastery={mastery}
-                mode={mode}
                 address={address}
                 connecting={connecting}
                 config={config}
@@ -3017,7 +2859,7 @@ export default function App() {
               aria-labelledby="subtab-leaders"
               hidden={subTabs.info !== 'leaders'}
             >
-              <Leaderboard tokens={tokens} mode={mode} config={config} address={address} />
+              <Leaderboard tokens={tokens} config={config} address={address} />
             </div>
           </div>
         </section>
@@ -3034,7 +2876,6 @@ export default function App() {
           progress={progress}
           state={state}
           config={config}
-          mode={mode}
           address={address}
           connecting={connecting}
           balanceLoading={balance.loading}
@@ -3050,10 +2891,6 @@ export default function App() {
           }}
           onConnect={() => {
             handleConnect().catch(() => {});
-          }}
-          onTryDemo={() => {
-            closeModal();
-            switchMode('demo');
           }}
           onPlay={playCard}
         />
