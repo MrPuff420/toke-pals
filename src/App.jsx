@@ -70,7 +70,13 @@ const HASH_ROUTES = {
 function routeFromHash() {
   try {
     const key = window.location.hash.replace(/^#/, '');
-    return HASH_ROUTES[key] || { tab: 'adopt', sub: null };
+    if (HASH_ROUTES[key]) return HASH_ROUTES[key];
+    // Clean share links such as /play open the matching tab when no hash is set.
+    if (!key) {
+      const pathKey = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+      if (HASH_ROUTES[pathKey]) return HASH_ROUTES[pathKey];
+    }
+    return { tab: 'adopt', sub: null };
   } catch {
     return { tab: 'adopt', sub: null };
   }
