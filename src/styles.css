@@ -1626,6 +1626,7 @@ button {
 .care-meter-row strong { color: var(--ink); font-size: 0.74rem; }
 .care-meter { flex: none; height: 10px; border-width: 2px; border-radius: 999px; background: #fff; }
 .care-meter .meter-fill { background: var(--pink); border-radius: 999px; }
+.care-meter-note { margin: -2px 0 0; font-family: var(--font-mono); font-size: 0.58rem; line-height: 1.4; color: #6b5a8d; }
 .care-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .care-btn {
   display: flex;

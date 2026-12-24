@@ -116,19 +116,20 @@ export default function CarePanel({ token, care, onCare, statusOnly = false, pod
       </div>
 
       <div className="care-meter-row">
-        <span>Bond <strong>{summary.bond}</strong></span>
+        <span>Bond total <strong>{summary.bond}</strong></span>
         <span>Today {summary.dayPoints}/{summary.dailyCap}</span>
       </div>
       <div
         className="meter care-meter"
         role="progressbar"
-        aria-label="Daily bond"
+        aria-label="Bond earned today, resets at midnight UTC"
         aria-valuemin={0}
         aria-valuemax={summary.dailyCap}
         aria-valuenow={summary.dayPoints}
       >
         <div className="meter-fill" style={{ width: `${pct}%` }} />
       </div>
+      <p className="care-meter-note">The bar shows today&apos;s bond only. It resets at midnight UTC. Total bond stays on the card.</p>
 
       {!statusOnly && (
         <div className="care-actions">

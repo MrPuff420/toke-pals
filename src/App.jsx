@@ -1156,7 +1156,7 @@ const CARD_POWERS = [
   {
     tag: '06 · Care',
     title: 'Poke, treat and pet your pal',
-    text: 'Each card you own has its own bond meter. Poke gives Mastery XP, Treat gives seeds, and Pet gives extra bond. Each reward pays once per card each day (UTC), with a daily bond cap of 30 and a 3-minute cooldown between presses. Use all three actions once to earn the Care Pal badge. Before a card is adopted, anyone can care for today\'s pal in the home-screen pod to add a small head start (up to 12 XP, 30 bond and 15 seeds) that its first owner keeps. Pod Treat seeds wait on the card and pay out when the card is adopted. Three different pod visitors earn the Pod Raised badge. Care never changes battle power.',
+    text: 'Each card you own has its own bond meter. Poke gives Mastery XP, Treat gives seeds, and Pet gives extra bond. Each reward pays once per card each day (UTC), with a daily bond cap of 30 and a 3-minute cooldown between presses. The care bar shows bond for the current UTC day and resets at midnight UTC; total bond stays on the card. Use all three actions once to earn the Care Pal badge. Before a card is adopted, anyone can care for today\'s pal in the home-screen pod to add a small head start (up to 12 XP, 30 bond and 15 seeds) that its first owner keeps. Pod Treat seeds wait on the card and pay out when the card is adopted. Three different pod visitors earn the Pod Raised badge. Care never changes battle power.',
   },
 ];
 
