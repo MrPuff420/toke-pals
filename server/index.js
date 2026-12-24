@@ -296,6 +296,21 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     );
   });
 
+  // Care for an owned card: Poke, Treat or Pet.
+  app.post('/api/care', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    const baseUrl = requestBaseUrl(req, config, body.baseUrl);
+    res.json(
+      await battles.care({
+        address: body.address,
+        tokenId: body.tokenId,
+        action: body.action,
+        baseUrl,
+      })
+    );
+  });
+
   app.post('/api/progress/chain', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BATTLE_COOLDOWN_MINUTES, MASTERY_MAX, battleWinSeedsForLevel, levelForXp, restLabel } from './mastery.js';
 import { playSound, unlockSound, readSoundSetting, writeSoundSetting, subscribeSoundSetting } from './sound.js';
+import CarePanel from './Care.jsx';
 
 const pad = (n) => String(n).padStart(3, '0');
 
@@ -228,6 +229,7 @@ export default function Battle({
   onProgress = null,
   onSeedsReward = null,
   onReloadProgress = null,
+  onCare = null,
 }) {
   const owned = useMemo(() => {
     const wanted = new Set(ownedIds || []);
@@ -563,6 +565,12 @@ export default function Battle({
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {selected && (
+            <div className="battle-care">
+              <CarePanel token={selected} care={entry?.care} onCare={onCare} />
             </div>
           )}
 

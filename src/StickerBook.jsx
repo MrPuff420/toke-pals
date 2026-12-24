@@ -12,7 +12,7 @@ import { bonusPctForLevel, levelForXp } from './mastery.js';
 
 const pad = (n) => String(n).padStart(3, '0');
 
-export default function StickerBook({ tokens, ownedIds = [], mastery = {}, onSelect }) {
+export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progress = {}, onSelect }) {
   const [status, setStatus] = useState('all');
   const [hangoutFilter, setHangoutFilter] = useState('all');
   const ownedSet = useMemo(() => new Set(ownedIds || []), [ownedIds]);
@@ -288,14 +288,15 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, onSel
             const isOwned = ownedSet.has(t.id);
             const isGold = goldCompleteKeys.has(`${t.palSlug}|${t.hangoutSlug}`);
             const cardMastery = levelForXp(mastery?.[t.id] || 0);
+            const careBadge = isOwned && Boolean(progress?.[t.id]?.care?.badgeEarned);
             return (
               <button
                 key={t.id}
                 type="button"
                 className={`book-tile ${isOwned ? 'is-owned' : 'is-missing'} ${isGold ? 'is-gold' : ''}`}
                 onClick={() => onSelect(t.id)}
-                title={`#${pad(t.id)} ${t.pal} · ${t.strain} · ${t.hangout} — ${isOwned ? `in your box · Mastery Lv ${cardMastery.level}` : 'missing'}`}
-                aria-label={`#${pad(t.id)} ${t.pal}, ${t.strain}, ${t.hangout}, ${isOwned ? `owned, Mastery level ${cardMastery.level}` : 'missing'}`}
+                title={`#${pad(t.id)} ${t.pal} · ${t.strain} · ${t.hangout} — ${isOwned ? `in your box · Mastery Lv ${cardMastery.level}${careBadge ? ' · Care Pal badge' : ''}` : 'missing'}`}
+                aria-label={`#${pad(t.id)} ${t.pal}, ${t.strain}, ${t.hangout}, ${isOwned ? `owned, Mastery level ${cardMastery.level}${careBadge ? ', Care Pal badge' : ''}` : 'missing'}`}
               >
                 <img
                   src={t.thumb || `/thumbs/${pad(t.id)}.jpg`}
@@ -308,6 +309,11 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, onSel
                 />
                 {t.holo && <span className="book-tile-holo" aria-hidden="true">H</span>}
                 {isOwned && isGold && <span className="book-tile-gold" aria-hidden="true">★</span>}
+                {careBadge && (
+                  <span className="book-tile-care" title="Care Pal badge" aria-label="Care Pal badge">
+                    ♥
+                  </span>
+                )}
                 {isOwned && (
                   <span className={`book-tile-lv ${cardMastery.level > 1 ? 'is-up' : ''}`}>
                     Lv {cardMastery.level}{cardMastery.level > 1 ? ` · +${bonusPctForLevel(cardMastery.level)}%` : ''}

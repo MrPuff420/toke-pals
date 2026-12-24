@@ -1535,6 +1535,94 @@ button {
 .footer-tokelandia a { color: var(--lime); font-weight: 700; text-decoration: none; }
 .footer-tokelandia a:hover { text-decoration: underline; }
 
+/* ---------- care (Poke, Treat, Pet) ---------- */
+.care-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 3px solid var(--ink);
+  border-radius: 14px;
+  background: #f4ecff;
+  color: #3d2e60;
+  font-size: 0.78rem;
+}
+.care-panel.is-status { background: rgba(30, 18, 46, 0.06); }
+.care-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.care-title {
+  font-family: var(--font-pixel);
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+.care-badge {
+  padding: 3px 8px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--yellow);
+  color: var(--ink);
+  font-family: var(--font-pixel);
+  font-size: 0.5rem;
+  white-space: nowrap;
+}
+.care-meter-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.care-meter-row strong { color: var(--ink); font-size: 0.74rem; }
+.care-meter { flex: none; height: 10px; border-width: 2px; border-radius: 999px; background: #fff; }
+.care-meter .meter-fill { background: var(--pink); border-radius: 999px; }
+.care-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.care-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 4px;
+  border: 3px solid var(--ink);
+  border-radius: 12px;
+  box-shadow: 0 3px 0 var(--shadow);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.5rem;
+  line-height: 1.3;
+  text-align: center;
+  cursor: pointer;
+}
+.care-btn strong { font-family: var(--font-pixel); font-size: 0.6rem; letter-spacing: 0.03em; }
+.care-btn em { font-style: normal; opacity: 0.75; }
+.care-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 var(--shadow); }
+.care-btn:disabled { opacity: 0.6; cursor: default; }
+.care-poke { background: var(--cyan); }
+.care-treat { background: var(--yellow); }
+.care-pet { background: var(--peach); }
+.care-btn.is-used { filter: saturate(0.55); }
+.care-hint { margin: 0; font-size: 0.68rem; line-height: 1.45; color: #4b3a70; }
+.pod-care { margin: 0 0 12px; }
+.modal-care { margin: 10px 0 12px; }
+.battle-care { grid-column: 1 / -1; margin-top: 12px; }
+.book-tile-care {
+  position: absolute;
+  right: 5px;
+  bottom: 22px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--pink);
+  color: var(--ink);
+  font-size: 0.6rem;
+  line-height: 1;
+}
+
 /* ---------- toast ---------- */
 .toast {
   position: fixed;

@@ -30,6 +30,15 @@ import { buildPeraSignRequest } from '../src/peraSign.js';
 import { BATTLE_COOLDOWN_MINUTES, BATTLE_COOLDOWN_MS, BATTLE_WIN_SEEDS_BY_LEVEL, COOLDOWN_HOURS, HOLO_COOLDOWN_FACTOR, LEVELS_PER_COOLDOWN, LEVEL_COOLDOWN_MS, MASTERY_MAX, MASTERY_XP, STICKER_FLING_LIVES, battleWinSeedsForLevel, holoCooldownMs, levelForXp } from '../shared/mastery.js';
 import { salePriceInfo } from '../shared/pricing.js';
 import { ROYAL_MIN_ENTRIES, ROYAL_PRIZES, royalWeekInfo } from '../shared/royal.js';
+import {
+  CARE_ACTIONS,
+  CARE_BOND,
+  CARE_DAILY_BOND_CAP,
+  CARE_DAILY_SEEDS,
+  CARE_DAILY_XP,
+  careDayKey,
+  careSummary,
+} from '../shared/care.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nugz-check-'));
 const stateFile = path.join(tempDir, 'mints.json');
@@ -2573,6 +2582,117 @@ try {
   assert.equal(weekThreeState.myEntry, null, 'the sold card entry is gone');
   assert.equal(sent.length, sentBeforeRoyal, 'Royal weeks never write NFT notes');
   pass('weekly Battle Royal prizes: 25k/12.5k/6.25k/2.5k/1.25k seed payouts pay once, retry safely, void under 2 entries');
+
+  // Care system: Poke, Treat and Pet save a bond meter per card with a daily
+  // cap, give small once-a-day seed and XP rewards, and unlock a Care Pal
+  // badge when a card has had all three actions.
+  assert.deepEqual([...CARE_ACTIONS], ['poke', 'treat', 'pet']);
+  assert.equal(CARE_DAILY_BOND_CAP, 30);
+  assert.ok(CARE_DAILY_SEEDS.treat + CARE_DAILY_SEEDS.pet <= 10, 'daily care seeds stay small');
+  assert.ok(
+    CARE_DAILY_XP.poke + CARE_DAILY_XP.treat + CARE_DAILY_XP.pet <= 20,
+    'daily care XP stays small'
+  );
+  assert.equal(careDayKey(Date.UTC(2026, 11, 31, 23, 59, 59)), '2026-12-31');
+  assert.equal(careDayKey(Date.UTC(2027, 0, 1, 0, 0, 0)), '2027-01-01');
+  const blankCare = careSummary(null, Date.UTC(2027, 0, 1, 12, 0, 0), 1);
+  assert.equal(blankCare.bond, 0);
+  assert.equal(blankCare.dayPoints, 0);
+  assert.equal(blankCare.badgeEarned, false);
+
+  const careOwner = royalWallets[0];
+  const careCard = 1;
+  const careOther = royalWallets[4];
+  royalNow = Date.UTC(2027, 0, 13, 10, 0, 0);
+  const seedsBeforeCare = royalStore.state.profiles[careOwner]?.seeds || 0;
+  await assert.rejects(
+    () => royal.care({ address: careOther, tokenId: careCard, action: 'poke' }),
+    (err) => err.code === 'NOT_OWNER',
+    'a wallet that does not hold the card cannot care for it'
+  );
+  await assert.rejects(
+    () => royal.care({ address: careOwner, tokenId: careCard, action: 'dance' }),
+    (err) => err.code === 'BAD_CARE_ACTION'
+  );
+  await assert.rejects(
+    () => royal.care({ address: careOwner, tokenId: 999, action: 'poke' }),
+    (err) => err.code === 'BAD_TOKEN'
+  );
+
+  const carePoke1 = await royal.care({ address: careOwner, tokenId: careCard, action: 'poke' });
+  assert.equal(carePoke1.gained.bond, CARE_BOND.poke);
+  assert.equal(carePoke1.gained.seeds, 0);
+  assert.equal(carePoke1.gained.xp, CARE_DAILY_XP.poke);
+  assert.equal(carePoke1.care.bond, CARE_BOND.poke);
+  assert.equal(carePoke1.care.dayActions.poke, true);
+  assert.equal(carePoke1.care.badgeEarned, false);
+  assert.equal(carePoke1.progress.xp, CARE_DAILY_XP.poke);
+  const carePoke2 = await royal.care({ address: careOwner, tokenId: careCard, action: 'poke' });
+  assert.equal(carePoke2.gained.bond, CARE_BOND.poke, 'more presses add bond');
+  assert.equal(carePoke2.gained.xp, 0, 'poke XP pays only once a day');
+  assert.equal(carePoke2.care.bond, CARE_BOND.poke * 2);
+
+  const careTreat1 = await royal.care({ address: careOwner, tokenId: careCard, action: 'treat' });
+  assert.equal(careTreat1.gained.bond, CARE_BOND.treat);
+  assert.equal(careTreat1.gained.seeds, CARE_DAILY_SEEDS.treat);
+  assert.equal(careTreat1.gained.xp, CARE_DAILY_XP.treat);
+  assert.equal(royalStore.state.profiles[careOwner].seeds, seedsBeforeCare + CARE_DAILY_SEEDS.treat);
+  assert.equal(careTreat1.care.badges.find((badge) => badge.key === 'care').earned, false);
+  const careTreat2 = await royal.care({ address: careOwner, tokenId: careCard, action: 'treat' });
+  assert.equal(careTreat2.gained.seeds, 0, 'treat seeds pay only once a day');
+  assert.equal(careTreat2.gained.xp, 0, 'treat XP pays only once a day');
+  assert.equal(
+    royalStore.state.profiles[careOwner].seeds,
+    seedsBeforeCare + CARE_DAILY_SEEDS.treat,
+    'a second treat the same day pays no seeds'
+  );
+
+  const carePet1 = await royal.care({ address: careOwner, tokenId: careCard, action: 'pet' });
+  assert.equal(carePet1.gained.seeds, CARE_DAILY_SEEDS.pet);
+  assert.equal(carePet1.gained.xp, CARE_DAILY_XP.pet);
+  assert.equal(carePet1.badgeUnlocked, true, 'using all three actions unlocks the Care Pal badge');
+  assert.equal(carePet1.care.badgeEarned, true);
+  assert.equal(
+    royalStore.state.profiles[careOwner].seeds,
+    seedsBeforeCare + CARE_DAILY_SEEDS.treat + CARE_DAILY_SEEDS.pet,
+    'one day of care pays only the small daily seeds'
+  );
+  assert.equal(
+    carePet1.care.dayPoints,
+    CARE_BOND.poke * 2 + CARE_BOND.treat * 2 + CARE_BOND.pet,
+    'bond from every press is saved'
+  );
+
+  let careCap = null;
+  for (let i = 0; i < 20; i += 1) {
+    careCap = await royal.care({ address: careOwner, tokenId: careCard, action: 'treat' });
+  }
+  assert.equal(careCap.care.dayPoints, CARE_DAILY_BOND_CAP, 'bond stops at the daily cap');
+  assert.equal(careCap.care.pointsLeft, 0);
+  assert.equal(careCap.gained.bond, 0, 'presses over the cap add no bond');
+  assert.equal(careCap.gained.seeds, 0, 'presses over the cap add no seeds');
+  const bondAtCap = careCap.care.bond;
+  const careOverCap = await royal.care({ address: careOwner, tokenId: careCard, action: 'pet' });
+  assert.equal(careOverCap.gained.bond, 0);
+  assert.equal(careOverCap.care.bond, bondAtCap);
+  assert.equal(careOverCap.gained.seeds, 0, 'each action pays seeds only once a day');
+  const careProgress = await royal.progressFor(careOwner);
+  assert.equal(careProgress.progress[String(careCard)].care.bond, bondAtCap);
+  assert.equal(careProgress.progress[String(careCard)].care.maxDailySeeds, 4);
+  assert.equal(careProgress.progress[String(careCard)].care.maxDailyXp, 8);
+
+  royalNow = Date.UTC(2027, 0, 14, 0, 0, 5);
+  const careNextDay = await royal.care({ address: careOwner, tokenId: careCard, action: 'treat' });
+  assert.equal(careNextDay.care.dayPoints, CARE_BOND.treat, 'a new UTC day opens the bond cap again');
+  assert.equal(careNextDay.care.bond, bondAtCap + CARE_BOND.treat, 'total bond carries over');
+  assert.equal(careNextDay.gained.seeds, CARE_DAILY_SEEDS.treat, 'the daily treat seed pays again next day');
+  assert.equal(careNextDay.care.badgeEarned, true, 'the Care Pal badge stays earned');
+  assert.equal(
+    careNextDay.progress.xp,
+    careOverCap.progress.xp + CARE_DAILY_XP.treat,
+    'care XP stays inside the normal XP track'
+  );
+  pass('care system: Poke, Treat and Pet save bond with a daily cap, small daily seeds and XP, and a Care Pal badge');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.
   let quotaHits = 0;

@@ -6,6 +6,7 @@ import Battle from './Battle.jsx';
 import Royal from './Royal.jsx';
 import StickerBook from './StickerBook.jsx';
 import Leaderboard from './Leaderboard.jsx';
+import CarePanel from './Care.jsx';
 import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
 import { bonusPctForLevel, levelForXp, readMastery, writeMastery } from './mastery.js';
 import { spotlightIdForDate } from './spotlight.js';
@@ -533,6 +534,9 @@ function PalPod({
   onMint,
   onConnect,
   onRefreshBalance,
+  owned = false,
+  care = null,
+  onCare = null,
 }) {
   const [reaction, setReaction] = useState(null);
   const [bubble, setBubble] = useState(null);
@@ -567,6 +571,7 @@ function PalPod({
     setCounter(n);
     setReaction({ type, key: `${type}-${n}`, fx: info.fx });
     setBubble(info.lines[(token.id + n) % info.lines.length]);
+    if (owned && onCare) onCare(token.id, type);
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       setReaction(null);
@@ -739,6 +744,12 @@ function PalPod({
           <button type="button" className="pad-btn pad-treat" onClick={() => poke('treat')}>TREAT</button>
           <button type="button" className="pad-btn pad-pet" onClick={() => poke('pet')}>PET</button>
         </div>
+
+        {token && owned && (
+          <div className="pod-care">
+            <CarePanel token={token} care={care} statusOnly />
+          </div>
+        )}
 
         <div className="pod-controls">
           <div className="pod-line">
@@ -950,10 +961,14 @@ const CARD_POWERS = [
     title: 'Your wallet is your deck',
     text: 'Real mints are checked on chain. The game reads the Toke Pal assets in your wallet, so your cards keep working after a sale or a trade.',
   },
-  {
-    tag: '05 · AI battles',
+    { tag: '05 · AI battles',
     title: 'Fight for HSED',
     text: 'Battle any leveled card you own against an AI rival. Wins earn HSED, and higher card levels pay more HSED per win. Wins and losses go on the card record. Higher levels make cards stronger in a fight. The treasury writes the record into the NFT note.',
+  },
+  {
+    tag: '06 · Care',
+    title: 'Poke, treat and pet your pal',
+    text: 'Each card you own has its own bond meter. Each day (UTC), the first Treat and the first Pet on a card give small seed and XP rewards, with a daily bond cap of 30. Use all three actions once to earn the Care Pal badge. Care never changes battle power.',
   },
 ];
 
@@ -1212,6 +1227,7 @@ function PalModal({
   onMint,
   onConnect,
   onPlay,
+  onCare = null,
 }) {
   const closeRef = useRef(null);
   const hasRecord = Boolean(record);
@@ -1415,6 +1431,12 @@ function PalModal({
               </button>
             )}
           </div>
+
+          {owned && (
+            <div className="modal-care">
+              <CarePanel token={token} care={progress?.[token.id]?.care} onCare={onCare} />
+            </div>
+          )}
 
           {cta}
 
@@ -2146,6 +2168,50 @@ export default function App() {
     [address, config, rememberSeeds]
   );
 
+  // Poke, Treat or Pet an owned card. The server saves bond and daily rewards.
+  const handleCare = useCallback(
+    async (tokenId, action) => {
+      if (!address || !tokenId || !action) return null;
+      let result;
+      try {
+        result = await api('/api/care', {
+          method: 'POST',
+          body: JSON.stringify({ address, tokenId, action, baseUrl: window.location.origin }),
+        });
+      } catch (err) {
+        showToast('error', err.message || 'Care could not be saved. Please try again.');
+        return null;
+      }
+      if (result?.progress) applyProgressEntry(tokenId, result.progress);
+      const balance = Number(result?.seedsBalance);
+      if (Number.isFinite(balance) && balance >= 0) {
+        rememberSeeds(address, balance);
+        setSeedProfile((prev) => {
+          if (prev.address !== address) return prev;
+          const base = prev.data || {
+            address,
+            threshold: config?.seeds?.threshold || 1000,
+            claimed: 0,
+            seed: null,
+          };
+          return { ...prev, error: null, data: applySeedTotal({ ...base, seeds: balance }, balance) };
+        });
+      }
+      if (result?.badgeUnlocked) {
+        showToast('success', `Care Pal badge unlocked on #${pad(tokenId)}.`);
+      } else if (Number(result?.gained?.seeds) > 0 || Number(result?.gained?.xp) > 0) {
+        const bits = [];
+        if (Number(result.gained.seeds) > 0) {
+          bits.push(`+${result.gained.seeds} seed${Number(result.gained.seeds) === 1 ? '' : 's'}`);
+        }
+        if (Number(result.gained.xp) > 0) bits.push(`+${result.gained.xp} XP`);
+        showToast('success', `#${pad(tokenId)}: ${bits.join(' · ')}.`);
+      }
+      return result;
+    },
+    [address, applyProgressEntry, config, rememberSeeds, showToast]
+  );
+
   const handleClaimSeeds = useCallback(async () => {
     if (!address || claim.step !== 'idle') return;
     setClaim({ step: 'preparing', error: null });
@@ -2649,6 +2715,9 @@ export default function App() {
                     onMint={handleMint}
                     onConnect={handleConnect}
                     onRefreshBalance={loadBalance}
+                    owned={ownedSet.has(featured.id)}
+                    care={progress[featured.id]?.care || null}
+                    onCare={handleCare}
                   />
                 )}
               </div>
@@ -2856,6 +2925,7 @@ export default function App() {
                 onProgress={applyProgressEntry}
                 onSeedsReward={handleBattleSeeds}
                 onReloadProgress={loadProgress}
+                onCare={handleCare}
               />
             </div>
             <div
@@ -2913,7 +2983,13 @@ export default function App() {
               aria-labelledby="subtab-book"
               hidden={subTabs.collect !== 'book'}
             >
-              <StickerBook tokens={tokens} ownedIds={ownedIds} mastery={mastery} onSelect={openModal} />
+              <StickerBook
+                tokens={tokens}
+                ownedIds={ownedIds}
+                mastery={mastery}
+                progress={progress}
+                onSelect={openModal}
+              />
             </div>
             <div
               id="panel-paldex"
@@ -3016,6 +3092,7 @@ export default function App() {
             handleConnect().catch(() => {});
           }}
           onPlay={playCard}
+          onCare={handleCare}
         />
       )}
 
