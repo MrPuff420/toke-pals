@@ -311,6 +311,19 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     );
   });
 
+  // Care for a card still in the box in the home-screen pal pod. No wallet needed.
+  app.post('/api/care/pod', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    res.json(
+      await battles.podCare({
+        tokenId: body.tokenId,
+        action: body.action,
+        visitor: body.visitor,
+      })
+    );
+  });
+
   app.post('/api/progress/chain', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};

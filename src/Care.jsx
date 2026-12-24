@@ -21,7 +21,12 @@ function liveCare(care, tokenId, clock) {
       ? { ...fresh.rewards[action], ...reward }
       : fresh.rewards[action];
   }
-  const badges = Array.isArray(care.badges) && care.badges.length ? care.badges : fresh.badges;
+  const savedBadges = Array.isArray(care.badges) ? care.badges : [];
+  const badges = fresh.badges.map((badge) => {
+    const saved = savedBadges.find((item) => item && item.key === badge.key);
+    return saved ? { ...badge, ...saved } : badge;
+  });
+  const pod = { ...fresh.pod, ...(care.pod && typeof care.pod === 'object' ? care.pod : {}) };
   return {
     ...fresh,
     ...care,
@@ -38,8 +43,10 @@ function liveCare(care, tokenId, clock) {
     rewards,
     daySeeds: today ? Math.max(0, Math.floor(Number(care.daySeeds) || 0)) : 0,
     dayXp: today ? Math.max(0, Math.floor(Number(care.dayXp) || 0)) : 0,
+    pod,
     badges,
     badgeEarned: badges.some((badge) => badge.key === 'care' && badge.earned),
+    podBadgeEarned: badges.some((badge) => badge.key === 'pod' && badge.earned),
   };
 }
 
@@ -48,7 +55,7 @@ function liveCare(care, tokenId, clock) {
  * Care Pal badge. With statusOnly it only shows the meter (the pal pod has
  * its own Poke, Treat and Pet buttons).
  */
-export default function CarePanel({ token, care, onCare, statusOnly = false }) {
+export default function CarePanel({ token, care, onCare, statusOnly = false, podMode = false }) {
   const [pending, setPending] = useState(null);
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {
@@ -59,7 +66,10 @@ export default function CarePanel({ token, care, onCare, statusOnly = false }) {
   const summary = liveCare(care, token?.id ?? null, clock);
   const pct = summary.dailyCap ? Math.round((summary.dayPoints / summary.dailyCap) * 100) : 0;
   const badge = summary.badges.find((item) => item.key === 'care');
+  const earnedBadges = summary.badges.filter((item) => item.earned);
   const full = summary.pointsLeft <= 0;
+  const supporters = Math.max(0, Math.floor(Number(summary.pod.supporters) || 0));
+  const podFull = podMode && summary.pod.bond >= summary.pod.bondCap;
   const cooldownLeft = Math.max(0, summary.cooldownUntil - clock);
   const cooling = cooldownLeft > 0;
 
@@ -76,19 +86,29 @@ export default function CarePanel({ token, care, onCare, statusOnly = false }) {
 
   const hint = cooling
     ? `This pal is cozy. Next care in ${careRestLabel(cooldownLeft)}.`
-    : full
-      ? 'Daily bond is full. Care still counts for the badge.'
-      : badge?.earned
-        ? 'Care Pal badge earned on this card.'
-        : statusOnly
-          ? 'First Poke today gives XP, first Treat gives seeds, first Pet gives extra bond.'
-          : `${badge?.hint || 'Poke, treat and pet this card once.'} Badge: ${badge?.label || 'Care Pal'}.`;
+    : podMode
+      ? podFull
+        ? 'Pod head start is full. Care still counts for the Pod Raised badge.'
+        : `Poke gives +${summary.rewards.poke.xp} XP. Treat and Pet give bond. Pod care stops at ${summary.pod.xpCap} XP and ${summary.pod.bondCap} bond.`
+      : full
+        ? 'Daily bond is full. Care still counts for the badge.'
+        : badge?.earned
+          ? 'Care Pal badge earned on this card.'
+          : statusOnly
+            ? 'First Poke today gives XP, first Treat gives seeds, first Pet gives extra bond.'
+            : `${badge?.hint || 'Poke, treat and pet this card once.'} Badge: ${badge?.label || 'Care Pal'}.`;
 
   return (
-    <div className={`care-panel ${statusOnly ? 'is-status' : ''}`} aria-label="Care for this pal">
+    <div className={`care-panel ${statusOnly ? 'is-status' : ''} ${podMode ? 'is-pod' : ''}`} aria-label="Care for this pal">
       <div className="care-head">
         <span className="care-title">Care</span>
-        {badge?.earned && <span className="care-badge">★ {badge.label}</span>}
+        {earnedBadges.length > 0 && (
+          <span className="care-badges">
+            {earnedBadges.map((item) => (
+              <span className="care-badge" key={item.key}>★ {item.label}</span>
+            ))}
+          </span>
+        )}
       </div>
 
       <div className="care-meter-row">
@@ -136,6 +156,15 @@ export default function CarePanel({ token, care, onCare, statusOnly = false }) {
         </div>
       )}
 
+      {(podMode || supporters > 0) && (
+        <p className="care-supporters">
+          {supporters === 0
+            ? 'No pals have cared for this one yet.'
+            : supporters === 1
+              ? '1 pal cared for this one.'
+              : `${supporters} pals cared for this one.`}
+        </p>
+      )}
       <p className={`care-hint ${cooling ? 'is-cooling' : ''}`}>{hint}</p>
     </div>
   );

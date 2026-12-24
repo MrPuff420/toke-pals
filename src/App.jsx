@@ -510,6 +510,36 @@ function Marquee({ items }) {
   );
 }
 
+// One pod-care press per browser per card per day. The server hashes this id.
+const POD_VISITOR_KEY = 'toke-pod-visitor';
+function podVisitorId() {
+  const make = () => {
+    const raw =
+      window.crypto?.randomUUID?.() ||
+      `pod-${Date.now()}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`;
+    return raw.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  };
+  try {
+    let id = '';
+    try {
+      id = window.localStorage.getItem(POD_VISITOR_KEY) || '';
+    } catch {
+      id = '';
+    }
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+      id = make();
+      try {
+        window.localStorage.setItem(POD_VISITOR_KEY, id);
+      } catch {
+        /* storage may be blocked */
+      }
+    }
+    return id;
+  } catch {
+    return make();
+  }
+}
+
 const REACTIONS = {
   poke: { fx: ['✦', '★', '✦'], lines: ['hehe!', 'boop!', 'eeks!', 'that tickles!'] },
   treat: { fx: ['●', '▲', '●'], lines: ['nom nom!', 'yum!', 'more please!', 'snack time!'] },
@@ -536,8 +566,10 @@ function PalPod({
   onConnect,
   onRefreshBalance,
   owned = false,
+  adopted = false,
   care = null,
   onCare = null,
+  onPodCare = null,
 }) {
   const [reaction, setReaction] = useState(null);
   const [bubble, setBubble] = useState(null);
@@ -566,8 +598,10 @@ function PalPod({
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
-  // Cooldown between saved care presses on the pod pal when the wallet owns it.
-  const careCooldownUntil = owned && care ? Math.max(0, Number(care.cooldownUntil) || 0) : 0;
+  // Pod care saves for an owned card, or for a card still in the box.
+  const canPodCare = !adopted && !owned;
+  const careSaving = owned || canPodCare;
+  const careCooldownUntil = careSaving && care ? Math.max(0, Number(care.cooldownUntil) || 0) : 0;
   useEffect(() => {
     if (!careCooldownUntil) return undefined;
     setCareClock(Date.now());
@@ -584,6 +618,7 @@ function PalPod({
     setReaction({ type, key: `${type}-${n}`, fx: info.fx });
     setBubble(info.lines[(token.id + n) % info.lines.length]);
     if (owned && onCare) onCare(token.id, type);
+    else if (canPodCare && onPodCare) onPodCare(token.id, type);
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       setReaction(null);
@@ -766,16 +801,16 @@ function PalPod({
           </button>
         </div>
 
-        {token && owned && (
+        {token && careSaving && (
           <div className="pod-care">
-            <CarePanel token={token} care={care} statusOnly />
+            <CarePanel token={token} care={care} statusOnly podMode={canPodCare} />
           </div>
         )}
 
-        {token && !owned && address && (
+        {token && adopted && !owned && address && (
           <p className="pod-care-note">
-            This pal is not in your wallet yet, so Poke, Treat and Pet are just for fun here. Care
-            saves only on cards you own: open your card in Battle or the Sticker Book to care for it.
+            This pal already has a home, so Poke, Treat and Pet are just for fun here. Care saves only
+            on cards you own: open your card in Battle or the Sticker Book to care for it.
           </p>
         )}
 
@@ -996,7 +1031,7 @@ const CARD_POWERS = [
   {
     tag: '06 · Care',
     title: 'Poke, treat and pet your pal',
-    text: 'Each card you own has its own bond meter. Poke gives Mastery XP, Treat gives seeds, and Pet gives extra bond. Each reward pays once per card each day (UTC), with a daily bond cap of 30 and a 3-minute cooldown between presses. Use all three actions once to earn the Care Pal badge. Care never changes battle power.',
+    text: 'Each card you own has its own bond meter. Poke gives Mastery XP, Treat gives seeds, and Pet gives extra bond. Each reward pays once per card each day (UTC), with a daily bond cap of 30 and a 3-minute cooldown between presses. Use all three actions once to earn the Care Pal badge. Before a card is adopted, anyone can care for today\'s pal in the home-screen pod to add a small head start (up to 12 XP and 30 bond) that its first owner keeps. Three different pod visitors earn the Pod Raised badge. Care never changes battle power.',
   },
 ];
 
@@ -2244,6 +2279,39 @@ export default function App() {
     [address, applyProgressEntry, config, loadProgress, rememberSeeds, showToast]
   );
 
+  // Pod care for a card still in the box: small bond and XP head start, no seeds.
+  const handlePodCare = useCallback(
+    async (tokenId, action) => {
+      if (!tokenId || !action) return null;
+      let result;
+      try {
+        result = await api('/api/care/pod', {
+          method: 'POST',
+          body: JSON.stringify({ tokenId, action, visitor: podVisitorId() }),
+        });
+      } catch (err) {
+        if (err?.code === 'CARE_COOLDOWN') loadProgress();
+        showToast('error', err.message || 'Pod care could not be saved. Please try again.');
+        return null;
+      }
+      if (result?.progress) applyProgressEntry(tokenId, result.progress);
+      const gained = result?.gained || {};
+      const bits = [];
+      if (Number(gained.xp) > 0) bits.push(`+${gained.xp} XP`);
+      if (Number(gained.bond) > 0) bits.push(`+${gained.bond} bond`);
+      if (result?.badgeUnlocked) {
+        const extra = bits.length ? ` (${bits.join(' · ')})` : '';
+        showToast('success', `Pod Raised badge unlocked on #${pad(tokenId)}${extra}!`);
+      } else if (bits.length) {
+        showToast('success', `#${pad(tokenId)}: ${bits.join(' · ')}.`);
+      } else {
+        showToast('info', `#${pad(tokenId)} is already at the pod head start cap. Thanks for caring!`);
+      }
+      return result;
+    },
+    [applyProgressEntry, loadProgress, showToast]
+  );
+
   const handleClaimSeeds = useCallback(async () => {
     if (!address || claim.step !== 'idle') return;
     setClaim({ step: 'preparing', error: null });
@@ -2724,7 +2792,8 @@ export default function App() {
                   </p>
                   <p className="hero-hint">
                     <span aria-hidden="true">▶</span> The pod shows today&apos;s pal. Press adopt to draw a random
-                    pal from the box, or poke it, treat it, pet it.
+                    pal from the box. Poke, treat or pet it to give it a small head start before it is
+                    adopted.
                   </p>
                 </div>
 
@@ -2748,8 +2817,10 @@ export default function App() {
                     onConnect={handleConnect}
                     onRefreshBalance={loadBalance}
                     owned={ownedSet.has(featured.id)}
+                    adopted={mintedMap.has(featured.id) || Boolean(drawnToken)}
                     care={progress[featured.id]?.care || null}
                     onCare={handleCare}
+                    onPodCare={handlePodCare}
                   />
                 )}
               </div>

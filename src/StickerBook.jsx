@@ -289,14 +289,16 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progr
             const isGold = goldCompleteKeys.has(`${t.palSlug}|${t.hangoutSlug}`);
             const cardMastery = levelForXp(mastery?.[t.id] || 0);
             const careBadge = isOwned && Boolean(progress?.[t.id]?.care?.badgeEarned);
+            const podBadge = isOwned && Boolean(progress?.[t.id]?.care?.podBadgeEarned);
+            const badgeNote = `${careBadge ? ' · Care Pal badge' : ''}${podBadge ? ' · Pod Raised badge' : ''}`;
             return (
               <button
                 key={t.id}
                 type="button"
                 className={`book-tile ${isOwned ? 'is-owned' : 'is-missing'} ${isGold ? 'is-gold' : ''}`}
                 onClick={() => onSelect(t.id)}
-                title={`#${pad(t.id)} ${t.pal} · ${t.strain} · ${t.hangout} — ${isOwned ? `in your box · Mastery Lv ${cardMastery.level}${careBadge ? ' · Care Pal badge' : ''}` : 'missing'}`}
-                aria-label={`#${pad(t.id)} ${t.pal}, ${t.strain}, ${t.hangout}, ${isOwned ? `owned, Mastery level ${cardMastery.level}${careBadge ? ', Care Pal badge' : ''}` : 'missing'}`}
+                title={`#${pad(t.id)} ${t.pal} · ${t.strain} · ${t.hangout} — ${isOwned ? `in your box · Mastery Lv ${cardMastery.level}${badgeNote}` : 'missing'}`}
+                aria-label={`#${pad(t.id)} ${t.pal}, ${t.strain}, ${t.hangout}, ${isOwned ? `owned, Mastery level ${cardMastery.level}${badgeNote}` : 'missing'}`}
               >
                 <img
                   src={t.thumb || `/thumbs/${pad(t.id)}.jpg`}
@@ -309,6 +311,11 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progr
                 />
                 {t.holo && <span className="book-tile-holo" aria-hidden="true">H</span>}
                 {isOwned && isGold && <span className="book-tile-gold" aria-hidden="true">★</span>}
+                {podBadge && (
+                  <span className="book-tile-pod" title="Pod Raised badge" aria-label="Pod Raised badge">
+                    P
+                  </span>
+                )}
                 {careBadge && (
                   <span className="book-tile-care" title="Care Pal badge" aria-label="Care Pal badge">
                     ♥

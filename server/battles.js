@@ -41,6 +41,9 @@ import {
   CARE_DAILY_BOND_CAP,
   CARE_DAILY_SEEDS,
   CARE_DAILY_XP,
+  CARE_POD_BADGE_SUPPORTERS,
+  CARE_POD_BOND_CAP,
+  CARE_POD_XP_CAP,
   careDayKey,
   careRestLabel,
   careSummary,
@@ -432,6 +435,7 @@ export function createBattleManager({
         daySeeds: 0,
         dayXp: 0,
         cooldownUntil: 0,
+        pod: { bond: 0, xp: 0, visitors: {}, supported: {} },
         updatedAt: null,
       };
       store.state.care[key] = care;
@@ -439,7 +443,15 @@ export function createBattleManager({
     if (!care.used || typeof care.used !== 'object') care.used = {};
     if (!care.badges || typeof care.badges !== 'object') care.badges = {};
     if (!care.dayActions || typeof care.dayActions !== 'object') care.dayActions = {};
+    if (!care.pod || typeof care.pod !== 'object') care.pod = { bond: 0, xp: 0, visitors: {}, supported: {} };
+    if (!care.pod.visitors || typeof care.pod.visitors !== 'object') care.pod.visitors = {};
+    if (!care.pod.supported || typeof care.pod.supported !== 'object') care.pod.supported = {};
     return care;
+  }
+
+  /** True once a card has been adopted by a wallet. */
+  function isAdoptedCard(tokenId) {
+    return (store.state.mints?.real || []).some((record) => Number(record?.token) === tokenId);
   }
 
   function parseTokenId(raw) {
@@ -1429,6 +1441,141 @@ export function createBattleManager({
     };
   }
 
+  /**
+   * Pod care for a card still in the box: any visitor can give it a small
+   * bond and XP head start before someone adopts it. No seeds are paid.
+   * One press per visitor per card per day, a 3-minute cooldown, and lifetime
+   * pod caps of 30 bond and 12 XP. Three different visitors earn Pod Raised.
+   */
+  async function podCare({ tokenId: rawTokenId, action: rawAction, visitor: rawVisitor }) {
+    const tokenId = parseTokenId(rawTokenId);
+    const action = String(rawAction || '').trim();
+    if (!CARE_ACTIONS.includes(action)) {
+      throw new AppError(400, 'Care action must be poke, treat or pet.', 'BAD_CARE_ACTION');
+    }
+    const visitor = String(rawVisitor || '').trim();
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(visitor)) {
+      throw new AppError(400, 'Pod care needs a valid visitor id.', 'BAD_VISITOR');
+    }
+    const visitorHash = crypto.createHash('sha256').update(visitor).digest('hex').slice(0, 16);
+
+    const result = await store.withLock(async () => {
+      ensureProgress();
+      ensureCare();
+      const at = now();
+      const iso = new Date(at).toISOString();
+      const day = careDayKey(at);
+      if (isAdoptedCard(tokenId)) {
+        throw new AppError(
+          409,
+          'This pal already has a home. Only its owner can care for it now.',
+          'POD_CARD_OWNED'
+        );
+      }
+      const care = careRecord(tokenId);
+      if (care.day !== day) {
+        care.day = day;
+        care.dayPoints = 0;
+        care.dayActions = {};
+        care.daySeeds = 0;
+        care.dayXp = 0;
+      }
+      const cooldownUntil = whole(care.cooldownUntil);
+      if (cooldownUntil > at) {
+        const remaining = cooldownUntil - at;
+        throw new AppError(
+          429,
+          `Too fast! Wait ${careRestLabel(remaining)} before caring for this pal again.`,
+          'CARE_COOLDOWN',
+          { retryAfterSeconds: Math.ceil(remaining / 1000), cooldownUntil }
+        );
+      }
+      const pod = care.pod;
+      // Drop yesterday's visitor list so the map stays small.
+      for (const [key, seenDay] of Object.entries(pod.visitors)) {
+        if (seenDay !== day) delete pod.visitors[key];
+      }
+      if (pod.visitors[visitorHash] === day) {
+        throw new AppError(
+          429,
+          'You already cared for this pal today. Come back tomorrow.',
+          'POD_CARE_DAILY'
+        );
+      }
+
+      const podBondLeft = Math.max(0, CARE_POD_BOND_CAP - whole(pod.bond));
+      const podXpLeft = Math.max(0, CARE_POD_XP_CAP - whole(pod.xp));
+      const dayLeft = Math.max(0, CARE_DAILY_BOND_CAP - whole(care.dayPoints));
+      const bondGained = Math.min(CARE_BOND[action], podBondLeft, dayLeft);
+      const xpOffer = action === 'poke' ? Math.min(CARE_DAILY_XP.poke, podXpLeft) : 0;
+
+      care.dayPoints = whole(care.dayPoints) + bondGained;
+      care.bond = whole(care.bond) + bondGained;
+      pod.bond = whole(pod.bond) + bondGained;
+
+      let xpAwarded = 0;
+      const key = keyFor(tokenId);
+      const entry = rawEntry(key);
+      const resting = whole(entry.cooldownUntil) > at;
+      const before = publicProgress(tokenId, entry, at);
+      if (xpOffer > 0 && !resting && before.xp < MASTERY_XP[MASTERY_MAX - 1]) {
+        entry.xp = before.xp + xpOffer;
+        const after = publicProgress(tokenId, entry, at);
+        xpAwarded = Math.max(0, after.xp - before.xp);
+        pod.xp = whole(pod.xp) + xpAwarded;
+        entry.updatedAt = iso;
+      }
+      store.state.progress[key] = entry;
+
+      pod.visitors[visitorHash] = day;
+      if (!pod.supported[visitorHash]) {
+        pod.supported[visitorHash] = day;
+        const supportedKeys = Object.keys(pod.supported);
+        if (supportedKeys.length > 200) {
+          for (const oldKey of supportedKeys.slice(0, supportedKeys.length - 200)) {
+            delete pod.supported[oldKey];
+          }
+        }
+      }
+      let badgeUnlocked = false;
+      if (!care.badges.pod && Object.keys(pod.supported).length >= CARE_POD_BADGE_SUPPORTERS) {
+        care.badges.pod = { at: iso };
+        badgeUnlocked = true;
+      }
+
+      care.cooldownUntil = at + CARE_COOLDOWN_MS;
+      care.dayXp = whole(care.dayXp) + xpAwarded;
+      care.updatedAt = iso;
+      await store.save();
+
+      return {
+        xpAwarded,
+        bondGained,
+        badgeUnlocked,
+        progress: publicProgress(tokenId, entry, at),
+      };
+    });
+
+    const care = await store.withLock(() => {
+      ensureCare();
+      return careSummary(store.state.care[keyFor(tokenId)], now(), tokenId);
+    });
+    const progress = { ...result.progress, care };
+
+    return {
+      mode: 'real',
+      tokenId,
+      action,
+      care,
+      progress,
+      gained: { bond: result.bondGained, bonusBond: 0, seeds: 0, xp: result.xpAwarded },
+      badgeUnlocked: result.badgeUnlocked,
+      levelUp: false,
+      seedError: null,
+      chain: null,
+    };
+  }
+
   // ----- Weekly Battle Royal -----
   let royalRun = null;
 
@@ -1897,6 +2044,7 @@ export function createBattleManager({
     progressFor,
     addXp,
     care,
+    podCare,
     fight,
     saveRun,
     reportRunLost,

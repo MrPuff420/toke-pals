@@ -1564,7 +1564,8 @@ button {
   font-size: 0.78rem;
 }
 .care-panel.is-status { background: rgba(30, 18, 46, 0.06); }
-.care-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.care-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }
+.care-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
 .care-title {
   font-family: var(--font-pixel);
   font-size: 0.68rem;
@@ -1622,6 +1623,7 @@ button {
 .care-btn.is-used { filter: saturate(0.55); }
 .care-hint { margin: 0; font-size: 0.68rem; line-height: 1.45; color: #4b3a70; }
 .care-hint.is-cooling { color: #7a2f4b; font-weight: 700; }
+.care-supporters { margin: 0; font-size: 0.66rem; line-height: 1.4; font-weight: 700; color: #5a3d86; }
 .pod-care { margin: 0 0 12px; }
 .pod-care-note {
   margin: 0 0 12px;
@@ -1644,6 +1646,22 @@ button {
   background: var(--pink);
   color: var(--ink);
   font-size: 0.6rem;
+  line-height: 1;
+}
+.book-tile-pod {
+  position: absolute;
+  right: 5px;
+  bottom: 43px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--lime);
+  color: var(--ink);
+  font-family: var(--font-pixel);
+  font-size: 0.5rem;
   line-height: 1;
 }
 
