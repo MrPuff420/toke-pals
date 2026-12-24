@@ -863,6 +863,13 @@ try {
   const goodPrep = await saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
   const goodAttempt = mintStore.state.attempts[goodPrep.attemptId];
   const goodSigned = signFor(buyerAccount, goodPrep.txns);
+  // Pod Treat seeds saved on this card before adoption wait for the buyer.
+  mintStore.state.care ||= {};
+  mintStore.state.care[String(goodPrep.token)] = {
+    tokenId: goodPrep.token,
+    pod: { bond: 4, xp: 3, seeds: 9, visitors: {}, supported: {} },
+  };
+  const buyerSeedsBefore = mintStore.state.profiles?.[buyer]?.seeds || 0;
   const sentBeforeSale = sent.length;
   const sale = await saleMinter.submit({
     mode: 'real',
@@ -910,6 +917,11 @@ try {
   assert.equal(sale.state.mints.length, 1);
   assert.equal(mintStore.state.attempts[goodPrep.attemptId], undefined);
   assert.equal(saleMinter.metadataBaseForToken(goodPrep.token), PUBLIC);
+  assert.equal(sale.podTreatSeeds, 9, 'sale response reports the saved pod Treat seeds paid to the buyer');
+  assert.equal(sale.minted.podTreatSeeds, 9);
+  assert.equal(mintStore.state.profiles[buyer].seeds, buyerSeedsBefore + 9, 'buyer seed balance gets the saved pod Treat seeds');
+  assert.equal(mintStore.state.seedAwards[`podtreat:${goodPrep.token}`].amount, 9);
+  assert.equal(mintStore.state.care[String(goodPrep.token)].pod.seedPaid.amount, 9);
 
   const cancelPrep = await saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
   assert.notEqual(cancelPrep.token, goodPrep.token, 'sold pal is never drawn again');

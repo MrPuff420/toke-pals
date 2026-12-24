@@ -124,8 +124,8 @@ export function createMinter({
       confirmedRound: confirmedRound ?? null,
       mintedAt: new Date(now()).toISOString(),
     };
+    record.podTreatSeeds = creditPodTreat(store, record, now());
     store.state.mints.real.push(record);
-    creditPodTreat(store, record, now());
     return record;
   }
 
@@ -480,12 +480,14 @@ export function createMinter({
         if (current) {
           const record = recordSale(current, confirmedRound);
           await store.save();
-          return { minted: record, state: snapshot() };
+          return { minted: record, state: snapshot(), podTreatSeeds: Number(record.podTreatSeeds) || 0 };
         }
         const existing = store.state.mints.real.find(
           (item) => item.paymentTxId === attempt.paymentTxnId || item.txId === attempt.transferTxnId
         );
-        if (existing) return { minted: existing, state: snapshot() };
+        if (existing) {
+          return { minted: existing, state: snapshot(), podTreatSeeds: Number(existing.podTreatSeeds) || 0 };
+        }
         throw new AppError(404, 'This purchase was not found or has expired.', 'ATTEMPT_NOT_FOUND');
       });
     }

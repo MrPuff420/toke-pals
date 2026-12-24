@@ -2458,16 +2458,49 @@ export default function App() {
       } else {
         await loadState();
       }
+      const podSeeds = Math.max(
+        0,
+        Math.floor(Number(response.podTreatSeeds ?? record?.podTreatSeeds) || 0)
+      );
       const tokenData = collection.tokens[record.token - 1];
       const richRecord = { ...record, tokenData };
       setLastMinted(richRecord);
       setMint({ step: 'idle', error: null, prepared: null });
+      const podSeedNote = podSeeds > 0 ? ` +${podSeeds} saved pod Treat seeds added to your seeds.` : '';
       setToast({
         id: Date.now() + Math.random(),
         type: 'success',
-        message: `Toke Pal #${pad(record.token)} is yours. Paid ${Number(record.priceMicroAlgos) / 1_000_000} ALGO. ASA #${record.assetId}.`,
+        message: `Toke Pal #${pad(record.token)} is yours. Paid ${Number(record.priceMicroAlgos) / 1_000_000} ALGO. ASA #${record.assetId}.${podSeedNote}`,
         record: richRecord,
       });
+      if (podSeeds > 0 && address) {
+        // The sale paid the saved pod Treat seeds to this wallet. Refresh the count.
+        api(`/api/profile/${address}`)
+          .then((data) => {
+            const seeds = Math.max(0, Math.floor(Number(data.seeds) || 0));
+            rememberSeeds(address, seeds);
+            setSeedProfile((prev) =>
+              prev.address === address
+                ? { ...prev, loading: false, error: null, data: applySeedTotal(data, seeds) }
+                : prev
+            );
+          })
+          .catch(() => {
+            const cached =
+              Math.max(0, Math.floor(Number(readSeedTotals()[address]) || 0)) + podSeeds;
+            rememberSeeds(address, cached);
+            setSeedProfile((prev) => {
+              if (prev.address !== address) return prev;
+              const base = prev.data || {
+                address,
+                threshold: config?.seeds?.threshold || 1000,
+                claimed: 0,
+                seed: null,
+              };
+              return { ...prev, loading: false, error: null, data: applySeedTotal({ ...base, seeds: cached }, cached) };
+            });
+          });
+      }
       loadBalance();
       // The next pal can cost more once this sale moves the ladder.
       loadConfig().catch(() => {});
@@ -2484,7 +2517,7 @@ export default function App() {
     } finally {
       mintBusyRef.current = false;
     }
-  }, [address, collection, config, handleConnect, loadBalance, loadConfig, loadState, showToast, signGroup, state]);
+  }, [address, collection, config, handleConnect, loadBalance, loadConfig, loadState, rememberSeeds, showToast, signGroup, state]);
 
   const selectTab = useCallback((key, options = {}) => {
     let nextTab = key;
