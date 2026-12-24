@@ -14,6 +14,38 @@ import { SALE_BASE_PRICE_MICRO_ALGOS, salePriceInfo } from '../shared/pricing.js
 const PENDING_TTL_MS = 5 * 60 * 1000;
 const SUBMITTED_TTL_MS = 60 * 60 * 1000;
 
+/**
+ * Pay the pod Treat seeds saved on a card to its first owner. Runs inside the
+ * sale ledger lock. Safe to call twice: the card records the payout once.
+ */
+export function creditPodTreat(store, record, at = Date.now()) {
+  const tokenId = Number(record?.token);
+  const owner = String(record?.owner || '').trim();
+  if (!tokenId || !owner) return 0;
+  const care = store.state.care?.[String(tokenId)];
+  const pod = care?.pod;
+  if (!pod || pod.seedPaid) return 0;
+  const iso = new Date(at).toISOString();
+  const amount = Math.max(0, Math.floor(Number(pod.seeds) || 0));
+  if (amount <= 0) {
+    pod.seedPaid = { address: owner, amount: 0, at: iso };
+    return 0;
+  }
+  store.state.profiles ||= {};
+  store.state.seedAwards ||= {};
+  let profile = store.state.profiles[owner];
+  if (!profile || typeof profile !== 'object') {
+    profile = { seeds: 0, claims: [] };
+    store.state.profiles[owner] = profile;
+  }
+  profile.seeds = Math.max(0, Math.floor(Number(profile.seeds) || 0)) + amount;
+  if (!Array.isArray(profile.claims)) profile.claims = [];
+  const prizeId = `podtreat:${tokenId}`;
+  store.state.seedAwards[prizeId] = { prizeId, address: owner, amount, at: iso };
+  pod.seedPaid = { address: owner, amount, at: iso };
+  return amount;
+}
+
 /** Token ids whose ASA is held by the wallet (from on-chain asset ids). */
 export function tokensFromAssetHoldings(realMints, assetIds) {
   const held = new Set((assetIds || []).map(String));
@@ -93,6 +125,7 @@ export function createMinter({
       mintedAt: new Date(now()).toISOString(),
     };
     store.state.mints.real.push(record);
+    creditPodTreat(store, record, now());
     return record;
   }
 

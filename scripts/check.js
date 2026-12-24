@@ -19,7 +19,7 @@ import path from 'node:path';
 import algosdk from 'algosdk';
 import { buildRuntime } from '../server/index.js';
 import { buildArc69UpdateTxn, buildAssetDestroyTxn, createAlgod, createIndexer, submitGroupAndConfirm, verifySignedTxn, INDEXER_DAILY_CAP, INDEXER_HOLDER_CACHE_MS, INDEXER_REQUEST_GAP_MS } from '../server/algorand.js';
-import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
+import { createMinter, creditPodTreat, tokensFromAssetHoldings } from '../server/mint.js';
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createBattleManager, buildBattleFighter, simulateBattle } from '../server/battles.js';
@@ -40,6 +40,7 @@ import {
   CARE_DAILY_XP,
   CARE_POD_BADGE_SUPPORTERS,
   CARE_POD_BOND_CAP,
+  CARE_POD_SEEDS_CAP,
   CARE_POD_XP_CAP,
   careDayKey,
   careRestLabel,
@@ -2739,10 +2740,12 @@ try {
   pass('care system: Poke pays XP, Treat pays seeds, Pet pays bonus bond, daily cap and cooldown, Care Pal badge');
 
   // Pod nursery: anyone can care for a card still in the box. It banks a
-  // capped bond and XP head start on the card, pays no seeds, allows one press
-  // per visitor per card per day, and unlocks Pod Raised at three visitors.
+  // capped bond, XP and seed head start on the card, allows one press per
+  // visitor per card per day, and unlocks Pod Raised at three visitors. Pod
+  // Treat seeds wait on the card and pay the first owner at adoption.
   assert.ok(CARE_POD_BOND_CAP > 0 && CARE_POD_BOND_CAP <= CARE_DAILY_BOND_CAP, 'pod bond cap is small');
   assert.ok(CARE_POD_XP_CAP > 0 && CARE_POD_XP_CAP < MASTERY_XP[1], 'pod XP head start stays under Lv 2');
+  assert.ok(CARE_POD_SEEDS_CAP > 0 && CARE_POD_SEEDS_CAP <= 30, 'pod seed head start is small');
   assert.ok(CARE_POD_BADGE_SUPPORTERS >= 2, 'Pod Raised needs more than one visitor');
   royalStore.state.mints = { real: [{ token: careCard, owner: careOwner, assetId: String(royalAsset(1)) }] };
   const podCard = 4;
@@ -2800,7 +2803,19 @@ try {
   assert.equal(podV3.care.podBadgeEarned, true);
   assert.equal(podV3.care.badges.find((badge) => badge.key === 'pod').label, 'Pod Raised');
 
-  let podCap = podV3;
+  careStep();
+  const podV4 = await royal.podCare({ tokenId: podCard, action: 'treat', visitor: 'visitor-0004' });
+  assert.equal(podV4.gained.seeds, CARE_DAILY_SEEDS.treat, 'pod treat saves seeds on the card');
+  assert.equal(podV4.care.pod.seeds, CARE_DAILY_SEEDS.treat);
+  assert.equal(podV4.care.bond, CARE_BOND.poke * 2 + CARE_BOND.pet + CARE_BOND.treat);
+  assert.equal(podV4.care.pod.supporters, 4);
+  assert.equal(
+    JSON.stringify(royalStore.state.profiles || {}),
+    podProfilesBefore,
+    'pod treat pays no seeds to a wallet yet'
+  );
+
+  let podCap = podV4;
   for (let i = 0; i < 30; i += 1) {
     careStep();
     podCap = await royal.podCare({
@@ -2813,26 +2828,61 @@ try {
   assert.equal(podCap.care.pod.bond, CARE_POD_BOND_CAP, 'pod bond stops at the head start cap');
   assert.equal(podCap.progress.xp, CARE_POD_XP_CAP, 'card XP keeps the capped pod head start');
   assert.equal(podCap.care.bond, CARE_POD_BOND_CAP, 'card bond keeps the capped pod head start');
+  assert.equal(podCap.care.pod.seeds, CARE_DAILY_SEEDS.treat, 'pod pokes do not touch saved seeds');
   careStep();
   const podOverCap = await royal.podCare({ tokenId: podCard, action: 'treat', visitor: 'visitor-0999' });
-  assert.equal(podOverCap.gained.bond, 0, 'pod care over the cap adds no bond');
-  assert.equal(podOverCap.gained.xp, 0, 'pod care over the cap adds no XP');
+  assert.equal(podOverCap.gained.bond, 0, 'pod care over the bond cap adds no bond');
+  assert.equal(podOverCap.gained.xp, 0, 'pod care over the XP cap adds no XP');
+  assert.equal(podOverCap.gained.seeds, CARE_DAILY_SEEDS.treat, 'pod treat still saves seeds until the seed cap');
   assert.equal(podOverCap.care.pod.bond, CARE_POD_BOND_CAP);
   assert.equal(podOverCap.care.pod.xp, CARE_POD_XP_CAP);
-  assert.equal(podOverCap.care.podBadgeEarned, true, 'Pod Raised stays earned');
+  let podSeedCap = podOverCap;
+  for (let i = 0; i < 8; i += 1) {
+    careStep();
+    podSeedCap = await royal.podCare({
+      tokenId: podCard,
+      action: 'treat',
+      visitor: `visitor-2${String(i).padStart(3, '0')}`,
+    });
+  }
+  assert.equal(podSeedCap.care.pod.seeds, CARE_POD_SEEDS_CAP, 'pod treat seeds stop at the head start cap');
+  assert.equal(podSeedCap.gained.seeds, 0, 'pod treat over the seed cap adds no seeds');
+  assert.equal(podSeedCap.gained.bond, 0);
+  careStep();
+  const podFullPress = await royal.podCare({ tokenId: podCard, action: 'poke', visitor: 'visitor-0998' });
+  assert.equal(podFullPress.gained.bond, 0);
+  assert.equal(podFullPress.gained.xp, 0);
+  assert.equal(podFullPress.gained.seeds, 0);
+  assert.equal(podFullPress.care.podBadgeEarned, true, 'Pod Raised stays earned');
 
   // A new UTC day lets the same visitor care again, but the head start stays capped.
   royalNow = Date.UTC(2027, 0, 16, 0, 0, 5);
   const podNextDay = await royal.podCare({ tokenId: podCard, action: 'poke', visitor: 'visitor-0001' });
   assert.equal(podNextDay.gained.bond, 0, 'the pod head start cap is lifetime, not daily');
   assert.equal(podNextDay.gained.xp, 0);
-  assert.equal(podNextDay.care.pod.supporters, 34, 'a returning visitor is not counted twice');
+  assert.equal(podNextDay.gained.seeds, 0);
+  assert.equal(podNextDay.care.pod.supporters, 44, 'a returning visitor is not counted twice');
   assert.equal(
     JSON.stringify(royalStore.state.profiles || {}),
     podProfilesBefore,
-    'pod care never pays seeds to any wallet'
+    'pod care never pays seeds to a wallet before adoption'
   );
-  pass('pod nursery: unowned card keeps capped bond and XP, no seeds, one press per visitor per day, Pod Raised at 3 visitors');
+
+  // The first owner gets the saved pod Treat seeds at adoption, paid once.
+  const seedsBeforeCredit = royalStore.state.profiles[careOwner]?.seeds || 0;
+  const credited = creditPodTreat(royalStore, { token: podCard, owner: careOwner }, royalNow);
+  assert.equal(credited, CARE_POD_SEEDS_CAP, 'adoption pays the saved pod Treat seeds to the first owner');
+  assert.equal(royalStore.state.profiles[careOwner].seeds, seedsBeforeCredit + CARE_POD_SEEDS_CAP);
+  assert.equal(royalStore.state.seedAwards[`podtreat:${podCard}`].amount, CARE_POD_SEEDS_CAP);
+  assert.equal(
+    creditPodTreat(royalStore, { token: podCard, owner: careOwner }, royalNow),
+    0,
+    'saved pod Treat seeds pay only once'
+  );
+  assert.equal(royalStore.state.profiles[careOwner].seeds, seedsBeforeCredit + CARE_POD_SEEDS_CAP);
+  const podPaidCare = await royal.progressFor();
+  assert.equal(podPaidCare.progress[String(podCard)].care.pod.seeds, 0, 'paid seeds leave the card bank');
+  pass('pod nursery: card keeps capped bond and XP, pod Treat saves seeds for the first owner, one press per visitor per day, Pod Raised at 3 visitors');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.
   let quotaHits = 0;

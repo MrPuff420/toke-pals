@@ -11,15 +11,18 @@
  * its Care Pal badge. Care never changes battle power.
  *
  * A card still in the box can be cared for in the home-screen pal pod by any
- * visitor: that banks a small bond and XP head start on the card, with no
- * seeds, until someone adopts it. One press per visitor per card per day. A
- * card with enough different pod visitors earns the Pod Raised badge.
+ * visitor: that banks a small bond, XP and seed head start on the card. Pod
+ * Treat seeds are saved on the card and paid to the first owner when the card
+ * is adopted. One press per visitor per card per day. A card with enough
+ * different pod visitors earns the Pod Raised badge.
  */
 export const CARE_ACTIONS = Object.freeze(['poke', 'treat', 'pet']);
 /** Lifetime bond banked on one card by pod care before adoption. */
 export const CARE_POD_BOND_CAP = 30;
 /** Lifetime Mastery XP banked on one card by pod care before adoption. */
 export const CARE_POD_XP_CAP = 12;
+/** Lifetime seeds banked on one card by pod Treats before adoption. */
+export const CARE_POD_SEEDS_CAP = 15;
 /** Different pod visitors needed for the Pod Raised badge. */
 export const CARE_POD_BADGE_SUPPORTERS = 3;
 /** Cooldown between two care presses on the same card. */
@@ -117,8 +120,10 @@ export function careSummary(raw, at = Date.now(), tokenId = null) {
     pod: {
       bond: whole(podRaw.bond),
       xp: whole(podRaw.xp),
+      seeds: podRaw.seedPaid ? 0 : whole(podRaw.seeds),
       bondCap: CARE_POD_BOND_CAP,
       xpCap: CARE_POD_XP_CAP,
+      seedsCap: CARE_POD_SEEDS_CAP,
       supporters: Object.keys(podSupported).length,
       badgeMin: CARE_POD_BADGE_SUPPORTERS,
     },

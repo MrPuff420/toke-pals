@@ -1624,6 +1624,8 @@ button {
 .care-hint { margin: 0; font-size: 0.68rem; line-height: 1.45; color: #4b3a70; }
 .care-hint.is-cooling { color: #7a2f4b; font-weight: 700; }
 .care-supporters { margin: 0; font-size: 0.66rem; line-height: 1.4; font-weight: 700; color: #5a3d86; }
+.care-pod-seeds { margin: 0; font-size: 0.66rem; line-height: 1.4; font-weight: 700; color: #7a4a12; }
+.care-pod-seeds.is-full { color: #4b6a1f; }
 .pod-care { margin: 0 0 12px; }
 .pod-care-note {
   margin: 0 0 12px;

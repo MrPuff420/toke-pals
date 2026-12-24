@@ -69,7 +69,11 @@ export default function CarePanel({ token, care, onCare, statusOnly = false, pod
   const earnedBadges = summary.badges.filter((item) => item.earned);
   const full = summary.pointsLeft <= 0;
   const supporters = Math.max(0, Math.floor(Number(summary.pod.supporters) || 0));
-  const podFull = podMode && summary.pod.bond >= summary.pod.bondCap;
+  const podFull =
+    podMode &&
+    summary.pod.bond >= summary.pod.bondCap &&
+    summary.pod.xp >= summary.pod.xpCap &&
+    summary.pod.seeds >= summary.pod.seedsCap;
   const cooldownLeft = Math.max(0, summary.cooldownUntil - clock);
   const cooling = cooldownLeft > 0;
 
@@ -89,7 +93,7 @@ export default function CarePanel({ token, care, onCare, statusOnly = false, pod
     : podMode
       ? podFull
         ? 'Pod head start is full. Care still counts for the Pod Raised badge.'
-        : `Poke gives +${summary.rewards.poke.xp} XP. Treat and Pet give bond. Pod care stops at ${summary.pod.xpCap} XP and ${summary.pod.bondCap} bond.`
+        : `Poke gives +${summary.rewards.poke.xp} XP. Treat saves ${summary.rewards.treat.seeds} seeds for the first owner. Pet gives bond. Pod care stops at ${summary.pod.xpCap} XP, ${summary.pod.bondCap} bond and ${summary.pod.seedsCap} seeds.`
       : full
         ? 'Daily bond is full. Care still counts for the badge.'
         : badge?.earned
@@ -156,6 +160,11 @@ export default function CarePanel({ token, care, onCare, statusOnly = false, pod
         </div>
       )}
 
+      {podMode && (
+        <p className={`care-pod-seeds ${summary.pod.seeds >= summary.pod.seedsCap ? 'is-full' : ''}`}>
+          Seeds saved for the first owner: {summary.pod.seeds}/{summary.pod.seedsCap}
+        </p>
+      )}
       {(podMode || supporters > 0) && (
         <p className="care-supporters">
           {supporters === 0

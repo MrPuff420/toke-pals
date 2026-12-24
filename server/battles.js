@@ -43,6 +43,7 @@ import {
   CARE_DAILY_XP,
   CARE_POD_BADGE_SUPPORTERS,
   CARE_POD_BOND_CAP,
+  CARE_POD_SEEDS_CAP,
   CARE_POD_XP_CAP,
   careDayKey,
   careRestLabel,
@@ -1443,9 +1444,11 @@ export function createBattleManager({
 
   /**
    * Pod care for a card still in the box: any visitor can give it a small
-   * bond and XP head start before someone adopts it. No seeds are paid.
-   * One press per visitor per card per day, a 3-minute cooldown, and lifetime
-   * pod caps of 30 bond and 12 XP. Three different visitors earn Pod Raised.
+   * bond, XP and seed head start before someone adopts it. Pod Treat seeds are
+   * saved on the card, not paid to a wallet, and wait for the first owner at
+   * adoption. One press per visitor per card per day, a 3-minute cooldown, and
+   * lifetime pod caps of 30 bond, 12 XP and 15 seeds. Three different visitors
+   * earn Pod Raised.
    */
   async function podCare({ tokenId: rawTokenId, action: rawAction, visitor: rawVisitor }) {
     const tokenId = parseTokenId(rawTokenId);
@@ -1505,13 +1508,16 @@ export function createBattleManager({
 
       const podBondLeft = Math.max(0, CARE_POD_BOND_CAP - whole(pod.bond));
       const podXpLeft = Math.max(0, CARE_POD_XP_CAP - whole(pod.xp));
+      const podSeedsLeft = Math.max(0, CARE_POD_SEEDS_CAP - whole(pod.seeds));
       const dayLeft = Math.max(0, CARE_DAILY_BOND_CAP - whole(care.dayPoints));
       const bondGained = Math.min(CARE_BOND[action], podBondLeft, dayLeft);
       const xpOffer = action === 'poke' ? Math.min(CARE_DAILY_XP.poke, podXpLeft) : 0;
+      const seedsBanked = action === 'treat' ? Math.min(CARE_DAILY_SEEDS.treat, podSeedsLeft) : 0;
 
       care.dayPoints = whole(care.dayPoints) + bondGained;
       care.bond = whole(care.bond) + bondGained;
       pod.bond = whole(pod.bond) + bondGained;
+      pod.seeds = whole(pod.seeds) + seedsBanked;
 
       let xpAwarded = 0;
       const key = keyFor(tokenId);
@@ -1544,6 +1550,7 @@ export function createBattleManager({
       }
 
       care.cooldownUntil = at + CARE_COOLDOWN_MS;
+      care.daySeeds = whole(care.daySeeds) + seedsBanked;
       care.dayXp = whole(care.dayXp) + xpAwarded;
       care.updatedAt = iso;
       await store.save();
@@ -1551,6 +1558,7 @@ export function createBattleManager({
       return {
         xpAwarded,
         bondGained,
+        seedsBanked,
         badgeUnlocked,
         progress: publicProgress(tokenId, entry, at),
       };
@@ -1568,7 +1576,8 @@ export function createBattleManager({
       action,
       care,
       progress,
-      gained: { bond: result.bondGained, bonusBond: 0, seeds: 0, xp: result.xpAwarded },
+      gained: { bond: result.bondGained, bonusBond: 0, seeds: result.seedsBanked, xp: result.xpAwarded },
+      seedsBanked: result.seedsBanked,
       badgeUnlocked: result.badgeUnlocked,
       levelUp: false,
       seedError: null,
