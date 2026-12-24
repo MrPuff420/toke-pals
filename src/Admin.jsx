@@ -18,6 +18,13 @@ function formatNumber(value) {
   return Number(value).toLocaleString('en-US');
 }
 
+function formatTokenAmount(raw, decimals) {
+  const places = Math.max(0, Number(decimals) || 0);
+  const value = Number(raw) / 10 ** places;
+  if (!Number.isFinite(value)) return '—';
+  return value.toLocaleString('en-US', { maximumFractionDigits: Math.min(6, places) });
+}
+
 function formatDate(iso) {
   if (!iso) return '—';
   try {
@@ -267,7 +274,7 @@ export default function AdminPanel({ config }) {
                 />
                 <Stat
                   label="HSED seed tokens"
-                  value={`${formatNumber(treasury?.seedBalance ?? 0)}`}
+                  value={formatTokenAmount(treasury?.seedBalance ?? 0, treasury?.seedDecimals)}
                   note={`ASA #${treasury?.seedAssetId ?? config?.seeds?.assetId ?? '—'}`}
                 />
                 <Stat

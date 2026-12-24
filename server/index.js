@@ -9,6 +9,7 @@ import {
   getAccountAssets,
   getAccountHoldings,
   getAccountSummary,
+  getAssetInfo,
   isValidAddress,
   friendlyNodeError,
 } from './algorand.js';
@@ -594,6 +595,13 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
       }
     }
     const seedAssetId = String(config.seedAssetId);
+    let seedDecimals = 0;
+    try {
+      const seedInfo = await getAssetInfo(algod, seedAssetId);
+      if (seedInfo?.exists) seedDecimals = Math.max(0, Number(seedInfo.decimals) || 0);
+    } catch {
+      seedDecimals = 0;
+    }
     const assets = holdings
       ? holdings.assets.map((asset) => {
           if (asset.assetId === seedAssetId) {
@@ -620,6 +628,7 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
         minBalanceMicroAlgos: holdings?.minBalanceMicroAlgos ?? null,
         spendableMicroAlgos: holdings?.spendableMicroAlgos ?? null,
         seedAssetId,
+        seedDecimals,
         seedOptedIn: Boolean(seedHolding),
         seedBalance: seedHolding?.amount ?? '0',
         palNftsHeld,
