@@ -4,6 +4,7 @@ import algosdk from 'algosdk';
 import StickerFlick from './StickerFlick.jsx';
 import Battle from './Battle.jsx';
 import StickerBook from './StickerBook.jsx';
+import Leaderboard from './Leaderboard.jsx';
 import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
 import { bonusPctForLevel, levelForXp, readMastery, writeMastery } from './mastery.js';
 import { spotlightIdForDate } from './spotlight.js';
@@ -36,6 +37,7 @@ const SUB_TABS = {
     { key: 'facts', label: 'Facts' },
     { key: 'how', label: 'Rules' },
     { key: 'powers', label: 'Perks' },
+    { key: 'leaders', label: 'Leaders' },
   ],
 };
 const TOP_KEYS = TOP_TABS.map((item) => item.key);
@@ -54,6 +56,7 @@ const HASH_ROUTES = {
   facts: { tab: 'info', sub: 'facts' },
   how: { tab: 'info', sub: 'how' },
   powers: { tab: 'info', sub: 'powers' },
+  leaders: { tab: 'info', sub: 'leaders' },
 };
 
 function routeFromHash() {
@@ -3006,6 +3009,15 @@ export default function App() {
               hidden={subTabs.info !== 'powers'}
             >
               <CardPowers />
+            </div>
+            <div
+              id="panel-leaders"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-leaders"
+              hidden={subTabs.info !== 'leaders'}
+            >
+              <Leaderboard tokens={tokens} mode={mode} config={config} address={address} />
             </div>
           </div>
         </section>

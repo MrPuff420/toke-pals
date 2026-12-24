@@ -240,6 +240,12 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
   });
 
   // ----- card progress and AI battles -----
+  app.get('/api/leaderboard', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const mode = req.query.mode === 'demo' ? 'demo' : 'real';
+    res.json(await battles.leaderboard(mode));
+  });
+
   app.get('/api/progress', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const mode = req.query.mode === 'demo' ? 'demo' : 'real';

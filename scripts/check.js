@@ -2197,6 +2197,39 @@ try {
     stubChainFail = false;
   }
   pass('failed ARC-69 updates retry with backoff and a manual retry confirms the note');
+
+  // Leaderboard: top cards by XP with their holder wallet, and top wallets.
+  const otherHolder = algosdk.generateAccount().addr.toString();
+  battleStore.state.mints.real.push(
+    { token: 1, owner: battleHolder },
+    { token: 4, owner: battleHolder },
+    { token: 6, owner: battleHolder },
+    { token: 7, owner: otherHolder }
+  );
+  battleStore.state.profiles[otherHolder] = { seeds: 420, claims: [] };
+  battleStore.state.progress['1'] = { ...battleStore.state.progress['1'], xp: 1000, wins: 3, losses: 1, bestStreak: 2 };
+  battleStore.state.progress['4'] = { ...battleStore.state.progress['4'], xp: 250, wins: 1, losses: 0, bestStreak: 1 };
+  battleStore.state.progress['7'] = { xp: 1500, wins: 5, losses: 0, bestStreak: 5 };
+  battleStore.state.progress['demo:2'] = { ...battleStore.state.progress['demo:2'], xp: 90 };
+  const realBoard = await battle.leaderboard('real');
+  assert.equal(realBoard.mode, 'real');
+  assert.equal(realBoard.cards[0].tokenId, 7, 'top card sorted by XP');
+  assert.equal(realBoard.cards[0].holder, otherHolder, 'card shows its wallet holder');
+  assert.equal(realBoard.cards[0].level, levelForXp(1500).level);
+  assert.equal(realBoard.wallets[0].address, otherHolder, 'wallet board sorted by total card XP');
+  assert.equal(realBoard.wallets[0].cards, 1);
+  assert.equal(realBoard.wallets[0].seeds, 420, 'wallet board shows earned seeds');
+  const holderWallet = realBoard.wallets.find((wallet) => wallet.address === battleHolder);
+  assert.equal(holderWallet.cards, 3, 'wallet card count adds up all ranked cards');
+  assert.equal(holderWallet.xp, 1370, 'wallet XP is the sum of its cards');
+  assert.ok(!realBoard.cards.some((card) => card.tokenId === 2), 'demo cards stay out of the real board');
+  const demoBoard = await battle.leaderboard('demo');
+  assert.equal(demoBoard.cards[0].tokenId, 2);
+  assert.equal(demoBoard.cards[0].holder, null, 'demo cards have no wallet holder');
+  assert.equal(demoBoard.wallets.length, 1, 'demo cards group under the demo box');
+  assert.equal(demoBoard.wallets[0].demo, true);
+  assert.equal(demoBoard.wallets[0].cards, 1);
+  pass('leaderboard: top cards by XP with holder wallet, and top wallets by card XP');
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.

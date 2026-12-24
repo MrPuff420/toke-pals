@@ -311,10 +311,10 @@ export default function Battle({
     if (replay.index + 1 >= log.length) {
       const timer = setTimeout(() => {
         setReplay((prev) => (prev ? { ...prev, done: true, line: null, fx: null } : prev));
-      }, 650);
+      }, 750);
       return () => clearTimeout(timer);
     }
-    const delay = replay.index < 0 ? 550 : replay.stepMs;
+    const delay = replay.index < 0 ? 650 : replay.stepMs;
     const timer = setTimeout(() => {
       const nextIndex = replay.index + 1;
       const entry = replay.log[nextIndex];
@@ -398,7 +398,7 @@ export default function Battle({
       fx: null,
       round: 0,
       done: false,
-      stepMs: Math.min(560, Math.max(220, 5200 / log.length)),
+      stepMs: Math.min(640, Math.max(260, 6200 / log.length)),
     });
   };
 

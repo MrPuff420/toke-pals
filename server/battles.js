@@ -31,6 +31,8 @@ const CHAIN_RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000, 600_000, 1_200_
 const CHAIN_RETRY_MAX_ATTEMPTS = 12;
 const RUN_STATUSES = new Set(['playing', 'fail', 'hole']);
 const RUN_ID_MAX = 80;
+const LEADERBOARD_CARDS = 10;
+const LEADERBOARD_WALLETS = 10;
 
 const EMPTY_PROGRESS = Object.freeze({
   xp: 0,
@@ -737,6 +739,90 @@ export function createBattleManager({
     return { mode, tokenId, chain, progress };
   }
 
+  /** Top cards by Mastery XP, with the wallet that holds each one. */
+  async function leaderboard(rawMode) {
+    const mode = normalizeMode(rawMode);
+    return store.withLock(async () => {
+      ensureProgress();
+      const at = now();
+      const holders = new Map();
+      for (const record of store.state.mints?.[mode] || []) {
+        const token = Number(record?.token);
+        if (Number.isInteger(token) && record?.owner) holders.set(token, String(record.owner).trim());
+      }
+      const rows = [];
+      for (const [key, raw] of Object.entries(store.state.progress || {})) {
+        let tokenId;
+        if (mode === 'demo') {
+          if (!key.startsWith('demo:')) continue;
+          tokenId = Number(key.slice(5));
+        } else {
+          if (key.startsWith('demo:')) continue;
+          tokenId = Number(key);
+        }
+        if (!Number.isInteger(tokenId) || tokenId < 1 || tokenId > collection.total) continue;
+        const token = collection.getToken(tokenId);
+        if (!token) continue;
+        const progress = publicProgress(tokenId, raw, at);
+        if (progress.xp <= 0 && progress.wins <= 0 && progress.bestStreak <= 0) continue;
+        rows.push({
+          tokenId,
+          pal: token.pal,
+          name: token.name,
+          holo: Boolean(token.holo),
+          xp: progress.xp,
+          level: progress.level,
+          title: progress.title,
+          wins: progress.wins,
+          losses: progress.losses,
+          bestStreak: progress.bestStreak,
+          holder: mode === 'demo' ? null : holders.get(tokenId) || null,
+        });
+      }
+      rows.sort(
+        (a, b) =>
+          b.xp - a.xp || b.wins - a.wins || b.bestStreak - a.bestStreak || a.tokenId - b.tokenId
+      );
+      const cards = rows.slice(0, LEADERBOARD_CARDS).map((row, index) => ({ rank: index + 1, ...row }));
+
+      const wallets = new Map();
+      for (const row of rows) {
+        if (mode === 'real' && !row.holder) continue;
+        const walletKey = mode === 'demo' ? 'demo' : row.holder;
+        let wallet = wallets.get(walletKey);
+        if (!wallet) {
+          wallet = {
+            address: mode === 'demo' ? null : row.holder,
+            demo: mode === 'demo',
+            cards: 0,
+            xp: 0,
+            wins: 0,
+            losses: 0,
+            bestLevel: 1,
+            bestStreak: 0,
+            seeds: mode === 'demo' ? null : whole(store.state.profiles?.[row.holder]?.seeds),
+          };
+          wallets.set(walletKey, wallet);
+        }
+        wallet.cards += 1;
+        wallet.xp += row.xp;
+        wallet.wins += row.wins;
+        wallet.losses += row.losses;
+        wallet.bestLevel = Math.max(wallet.bestLevel, row.level);
+        wallet.bestStreak = Math.max(wallet.bestStreak, row.bestStreak);
+      }
+      const topWallets = [...wallets.values()]
+        .sort(
+          (a, b) =>
+            b.xp - a.xp || b.wins - a.wins || b.cards - a.cards || String(a.address || '').localeCompare(String(b.address || ''))
+        )
+        .slice(0, LEADERBOARD_WALLETS)
+        .map((wallet, index) => ({ rank: index + 1, ...wallet }));
+
+      return { mode, updatedAt: new Date(at).toISOString(), cards, wallets: topWallets };
+    });
+  }
+
   async function progressFor(rawMode, rawAddress = null) {
     const mode = normalizeMode(rawMode);
     const owner = String(rawAddress || '').trim();
@@ -1085,5 +1171,5 @@ export function createBattleManager({
     };
   }
 
-  return { progressFor, addXp, fight, saveRun, reportRunLost, retryChain };
+  return { progressFor, addXp, fight, saveRun, reportRunLost, retryChain, leaderboard };
 }
