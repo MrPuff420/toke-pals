@@ -1516,6 +1516,8 @@ button {
 .footer-inner p { margin: 0; flex: 1 1 320px; line-height: 1.55; }
 .footer-brand { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-pixel); font-size: 0.68rem; color: var(--cream); }
 .footer-top { margin-left: auto; color: var(--yellow) !important; font-weight: 700; text-decoration: none; white-space: nowrap; }
+.footer-discord { text-decoration: none; white-space: nowrap; flex: 0 0 auto; }
+.footer-discord svg { flex: 0 0 auto; }
 
 /* ---------- toast ---------- */
 .toast {
