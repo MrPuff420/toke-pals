@@ -20,15 +20,16 @@ function ordinal(place) {
   return `${n}th`;
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Royal time shown on the site, always in UTC. */
 function weekLabel(startAt) {
   const date = new Date(startAt);
   if (!Number.isFinite(date.getTime())) return '';
-  return date.toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${WEEKDAYS[date.getUTCDay()]} ${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()} · ${hh}:${mm} UTC`;
 }
 
 function countdownLabel(ms) {
@@ -68,6 +69,7 @@ export default function Royal({
   config = null,
   onConnect,
   onAdopt,
+  signGroup,
 }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -75,6 +77,7 @@ export default function Royal({
   const [notice, setNotice] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
   const [clock, setClock] = useState(() => Date.now());
 
@@ -144,15 +147,55 @@ export default function Royal({
 
   const join = async () => {
     if (!address || !selectedId || busy) return;
+    if (typeof signGroup !== 'function') {
+      setError('Reconnect your wallet to sign the Royal entry.');
+      return;
+    }
     setBusy(true);
+    setBusyLabel('Preparing…');
     setError(null);
     setNotice(null);
     const hadEntry = Boolean(myEntry);
+    const cardId = selectedId;
     try {
+      const prepared = await fetch('/api/royal/prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address, tokenId: cardId }),
+      });
+      let prepPayload = null;
+      try {
+        prepPayload = await prepared.json();
+      } catch {
+        prepPayload = null;
+      }
+      if (!prepared.ok) {
+        throw new Error(prepPayload?.error?.message || 'Could not prepare the Royal entry. Please try again.');
+      }
+      setBusyLabel('Approve in your wallet…');
+      let signed;
+      try {
+        signed = await signGroup(
+          prepPayload,
+          address,
+          hadEntry ? 'Change your Weekly Royal card' : 'Enter the Weekly Royal'
+        );
+      } catch (signErr) {
+        const text = `${signErr?.data?.type || ''} ${signErr?.type || ''} ${signErr?.message || ''}`.toLowerCase();
+        if (/cancel|reject|declin|denied|modal_closed|closed by|user closed/.test(text)) {
+          setNotice('Wallet approval cancelled. Your Royal card is unchanged.');
+          return;
+        }
+        throw new Error(signErr?.message || 'The wallet could not sign the Royal entry. Please try again.');
+      }
+      if (!Array.isArray(signed) || !signed[0]) {
+        throw new Error('The wallet did not return a signature. Please try again.');
+      }
+      setBusyLabel('Saving…');
       const response = await fetch('/api/royal/enter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ address, tokenId: selectedId }),
+        body: JSON.stringify({ address, tokenId: cardId, signedTxn: signed[0] }),
       });
       let payload = null;
       try {
@@ -169,6 +212,7 @@ export default function Royal({
       setError(err?.message || 'Could not join the Weekly Royal. Please try again.');
     } finally {
       setBusy(false);
+      setBusyLabel('');
     }
   };
 
@@ -178,9 +222,10 @@ export default function Royal({
         <span className="kicker">Weekly Battle Royal</span>
         <h2 id="royal-title">One card. One arena. Weekly HSED prizes.</h2>
         <p className="section-lead">
-          Every week, card holders enter one card for free. When entries lock on Monday 00:00 UTC,
-          the server runs one Battle Royal with every entered card at its real level. The last card
-          standing wins. At least {data?.minEntries ?? 2} entries are needed to run the week.
+          Every week, card holders enter one card for free. Entries open every Tuesday at 22:20 UTC
+          and lock the next Tuesday at 22:20 UTC. All times on this site are shown in UTC. When entries
+          lock, the server runs one Battle Royal with every entered card at its real level. The last
+          card standing wins. At least {data?.minEntries ?? 2} entries are needed to run the week.
         </p>
       </div>
 
@@ -208,12 +253,13 @@ export default function Royal({
         <>
           <div className="royal-week">
             <div className="royal-week-cell">
-              <span className="label">Week of</span>
+              <span className="label">Week opens (UTC)</span>
               <strong>{weekLabel(data.startAt)}</strong>
             </div>
             <div className="royal-week-cell">
-              <span className="label">Entries close in</span>
+              <span className="label">Entries lock in</span>
               <strong>{remaining > 0 ? countdownLabel(remaining) : 'Locking…'}</strong>
+              <small>{weekLabel(data.lockAt)}</small>
             </div>
             <div className="royal-week-cell">
               <span className="label">Entries</span>
@@ -339,7 +385,7 @@ export default function Royal({
                       stats, strain bonus and Signature Move set its power in the arena.
                     </p>
                     <p>
-                      You can change your card any time before Monday 00:00 UTC. The server checks that
+                      You can change your card any time before Tuesday 22:20 UTC. The server checks that
                       your wallet holds the card when you join and again at the lock. A sold card is
                       removed before the fight.
                     </p>
@@ -370,13 +416,16 @@ export default function Royal({
                         {isSameEntry
                           ? 'Entry saved'
                           : busy
-                            ? 'Saving…'
+                            ? busyLabel || 'Approve in your wallet…'
                             : myEntry
                               ? 'Change to this card'
                               : 'Join Weekly Royal'}
                       </button>
                     )}
-                    <p className="royal-fine">Free entry. One entry per wallet. No battle rest needed.</p>
+                    <p className="royal-fine">
+                      Free entry. One entry per wallet. No battle rest needed. Your wallet signs a
+                      0 ALGO message to confirm the entry. Nothing is sent to the network.
+                    </p>
                   </div>
                 </div>
               )}
@@ -431,7 +480,7 @@ export default function Royal({
               <h3>Last Royal result</h3>
               {!latest ? (
                 <p className="leader-empty">
-                  No finished Royal yet. The first result lands after this week locks.
+                  No finished Royal yet. The first result lands after entries lock on Tuesday 22:20 UTC.
                 </p>
               ) : latest.void ? (
                 <p className="leader-empty">

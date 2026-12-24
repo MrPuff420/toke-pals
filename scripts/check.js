@@ -2232,22 +2232,33 @@ try {
   pass('indexer holder lookups: cached, spaced, capped under the free daily quota');
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
 
-  // 16. Weekly Battle Royal: UTC weeks, one free entry per wallet, real card
-  // levels, ownership at lock, top 5 seed prizes, and safe once-only payouts.
+  // 16. Weekly Battle Royal: Tuesday 22:20 UTC weeks (16:20 CST), one free
+  // entry per wallet with a wallet signature, real card levels, ownership at
+  // lock, top 5 seed prizes, and safe once-only payouts.
   assert.deepEqual([...ROYAL_PRIZES], [10000, 5000, 2500, 1000, 500]);
   assert.equal(ROYAL_MIN_ENTRIES, 2);
-  const royalMonday = Date.UTC(2026, 11, 21, 0, 0, 0);
-  const royalWeek = royalWeekInfo(royalMonday);
-  assert.equal(royalWeek.key, '2026-12-21');
-  assert.equal(royalWeek.startAt, royalMonday, 'the week starts on Monday 00:00 UTC');
-  assert.equal(royalWeek.lockAt, Date.UTC(2026, 11, 28, 0, 0, 0), 'the week locks next Monday 00:00 UTC');
+  const royalStart = Date.UTC(2026, 11, 22, 22, 20, 0);
+  assert.equal(new Date(royalStart).getUTCDay(), 2, 'the Royal opens on a Tuesday');
+  assert.equal(
+    royalStart - Date.UTC(2026, 11, 22, 16, 20, 0),
+    6 * 60 * 60 * 1000,
+    'Tuesday 16:20 CST is Tuesday 22:20 UTC'
+  );
+  const royalWeek = royalWeekInfo(royalStart);
+  assert.equal(royalWeek.key, '2026-12-22');
+  assert.equal(royalWeek.startAt, royalStart, 'the week starts Tuesday 22:20 UTC');
+  assert.equal(royalWeek.lockAt, Date.UTC(2026, 11, 29, 22, 20, 0), 'the week locks next Tuesday 22:20 UTC');
   assert.equal(royalWeek.open, true);
-  const royalSunday = royalWeekInfo(Date.UTC(2026, 11, 27, 23, 59, 59, 999));
-  assert.equal(royalSunday.key, '2026-12-21', 'Sunday 23:59 UTC is still the same week');
-  assert.equal(royalSunday.open, true);
-  const royalNextMonday = royalWeekInfo(Date.UTC(2026, 11, 28, 0, 0, 0));
-  assert.equal(royalNextMonday.key, '2026-12-28', 'Monday 00:00 UTC opens the next week');
-  assert.equal(royalNextMonday.open, true);
+  const royalBeforeStart = royalWeekInfo(royalStart - 1);
+  assert.equal(royalBeforeStart.key, '2026-12-15', 'one millisecond before 22:20 UTC is still the last week');
+  assert.equal(royalBeforeStart.lockAt, royalStart);
+  assert.equal(royalBeforeStart.open, true);
+  const royalMidWeek = royalWeekInfo(Date.UTC(2026, 11, 25, 12, 0, 0));
+  assert.equal(royalMidWeek.key, '2026-12-22', 'Friday noon UTC is still the same week');
+  assert.equal(royalMidWeek.open, true);
+  const royalNextWeek = royalWeekInfo(Date.UTC(2026, 11, 29, 22, 20, 0));
+  assert.equal(royalNextWeek.key, '2026-12-29', 'next Tuesday 22:20 UTC opens the next week');
+  assert.equal(royalNextWeek.open, true);
 
   const strongRoyal = {
     address: 'STRONG', tokenId: 1, name: 'Strong', pal: 'Strong Pal', level: 5,
@@ -2260,8 +2271,8 @@ try {
   const royalSim = simulateRoyal([weakRoyal, strongRoyal], () => 0.5);
   assert.equal(royalSim.standings[0].address, 'STRONG', 'the stronger card wins the test fight');
   assert.equal(royalSim.standings[1].place, 2);
-  const seededOne = simulateRoyal([weakRoyal, strongRoyal], royalRngFor('2026-12-21'));
-  const seededTwo = simulateRoyal([weakRoyal, strongRoyal], royalRngFor('2026-12-21'));
+  const seededOne = simulateRoyal([weakRoyal, strongRoyal], royalRngFor('2026-12-22'));
+  const seededTwo = simulateRoyal([weakRoyal, strongRoyal], royalRngFor('2026-12-22'));
   assert.deepEqual(
     seededOne.standings.map((row) => row.address),
     seededTwo.standings.map((row) => row.address),
@@ -2278,7 +2289,15 @@ try {
     };
   }
   const royalAsset = (token) => Number(910000 + token);
-  const royalWallets = [0, 1, 2, 3, 4].map(() => algosdk.generateAccount().addr.toString());
+  const royalAccounts = [0, 1, 2, 3, 4].map(() => algosdk.generateAccount());
+  const royalWallets = royalAccounts.map((account) => account.addr.toString());
+  // Enter the Royal the way the site does: prepare, sign in the wallet, submit.
+  async function royalEnter(manager, index, tokenId) {
+    const address = royalWallets[index];
+    const prepared = await manager.prepareRoyalEntry({ address, tokenId });
+    const signedTxn = signFor(royalAccounts[index], prepared.txns)[0];
+    return manager.enterRoyal({ address, tokenId, signedTxn });
+  }
   stubHoldings.set(royalWallets[0], [{ assetId: royalAsset(1), amount: 1n }]);
   stubHoldings.set(royalWallets[1], [
     { assetId: royalAsset(2), amount: 1n },
@@ -2325,42 +2344,127 @@ try {
   assert.equal(royalHttp.json.weekKey, royalWeekInfo(Date.now()).key);
   assert.equal((await call('POST', '/api/royal/enter', { address: 'not-an-address', tokenId: 1 })).status, 400);
   assert.equal((await call('POST', '/api/royal/enter', { address: buyer, tokenId: 999 })).json.error.code, 'BAD_TOKEN');
+  const httpRoyalPrep = await call('POST', '/api/royal/prepare', { address: buyer, tokenId: 1 });
+  assert.equal(httpRoyalPrep.status, 200);
+  assert.equal(httpRoyalPrep.json.action, 'royal-entry');
+  assert.equal(httpRoyalPrep.json.weekKey, royalWeekInfo(Date.now()).key);
+  assert.equal(httpRoyalPrep.json.txns.length, 1);
+  assert.equal((await call('POST', '/api/royal/prepare', { address: 'bad', tokenId: 1 })).status, 400);
+  assert.equal((await call('POST', '/api/royal/prepare', { address: buyer, tokenId: 999 })).json.error.code, 'BAD_TOKEN');
+  assert.equal(
+    (await call('POST', '/api/royal/enter', { address: buyer, tokenId: 1 })).json.error.code,
+    'MISSING_SIGNED_TXN',
+    'the HTTP enter route requires a wallet signature'
+  );
+  const httpWrongSigned = signFor(algosdk.generateAccount(), httpRoyalPrep.json.txns)[0];
+  const httpBadSig = await call('POST', '/api/royal/enter', {
+    address: buyer,
+    tokenId: 1,
+    signedTxn: httpWrongSigned,
+  });
+  assert.equal(httpBadSig.status, 400);
+  assert.equal(httpBadSig.json.error.code, 'BAD_SIGNATURE', 'the HTTP enter route rejects a bad signature');
 
   // Join, change card, and one entry per wallet.
   const freshRoyal = await royal.royalState({ address: royalWallets[0] });
-  assert.equal(freshRoyal.weekKey, '2026-12-21');
+  assert.equal(freshRoyal.weekKey, '2026-12-22');
   assert.equal(freshRoyal.entryCount, 0);
   assert.equal(freshRoyal.myEntry, null);
+
+  // Wallet signatures: the wallet owner must sign the right week and card.
+  const authPrep = await royal.prepareRoyalEntry({ address: royalWallets[0], tokenId: 1 });
+  assert.equal(authPrep.action, 'royal-entry');
+  assert.equal(authPrep.weekKey, '2026-12-22');
+  assert.equal(authPrep.tokenId, 1);
+  assert.equal(authPrep.signers?.length ?? 1, 1);
+  assert.equal(authPrep.signerIndexes[0], 0);
+  const wrongSignerPrep = await royal.prepareRoyalEntry({ address: royalWallets[0], tokenId: 1 });
+  const wrongSignerSigned = signFor(royalAccounts[1], wrongSignerPrep.txns)[0];
   await assert.rejects(
-    () => royal.enterRoyal({ address: royalWallets[1], tokenId: 1 }),
+    () => royal.enterRoyal({ address: royalWallets[0], tokenId: 1, signedTxn: wrongSignerSigned }),
+    (err) => err.code === 'BAD_SIGNATURE',
+    'a signature from another wallet is rejected'
+  );
+  const royalGoodSigned = signFor(royalAccounts[0], authPrep.txns)[0];
+  const tampered = Buffer.from(royalGoodSigned, 'base64');
+  tampered[20] ^= 0x01;
+  await assert.rejects(
+    () =>
+      royal.enterRoyal({
+        address: royalWallets[0],
+        tokenId: 1,
+        signedTxn: tampered.toString('base64'),
+      }),
+    (err) => err.code === 'BAD_SIGNATURE',
+    'a tampered signature is rejected'
+  );
+  await assert.rejects(
+    () => royal.enterRoyal({ address: royalWallets[0], tokenId: 1 }),
+    (err) => err.code === 'MISSING_SIGNED_TXN',
+    'a Royal entry needs a wallet signature'
+  );
+  const prepCardTwo = await royal.prepareRoyalEntry({ address: royalWallets[1], tokenId: 2 });
+  const signedCardTwo = signFor(royalAccounts[1], prepCardTwo.txns)[0];
+  await assert.rejects(
+    () => royal.enterRoyal({ address: royalWallets[1], tokenId: 5, signedTxn: signedCardTwo }),
+    (err) => err.code === 'ROYAL_AUTH_MISMATCH',
+    'a signature for one card cannot enter a different card'
+  );
+  const prepExpired = await royal.prepareRoyalEntry({ address: royalWallets[0], tokenId: 1 });
+  const signedExpired = signFor(royalAccounts[0], prepExpired.txns)[0];
+  royalNow += 6 * 60 * 1000;
+  await assert.rejects(
+    () => royal.enterRoyal({ address: royalWallets[0], tokenId: 1, signedTxn: signedExpired }),
+    (err) => err.code === 'ROYAL_AUTH_EXPIRED',
+    'an old Royal signature cannot be reused later'
+  );
+  royalNow -= 6 * 60 * 1000;
+  const afterBadAuth = await royal.royalState({ address: royalWallets[0] });
+  assert.equal(afterBadAuth.entryCount, 0, 'rejected signatures never create an entry');
+  assert.equal(afterBadAuth.myEntry, null);
+
+  await assert.rejects(
+    () => royalEnter(royal, 1, 1),
     (err) => err.code === 'NOT_OWNER',
     'a wallet cannot enter a card it does not hold'
   );
-  const firstRoyalEntry = await royal.enterRoyal({ address: royalWallets[0], tokenId: 1 });
+  const firstRoyalEntry = await royalEnter(royal, 0, 1);
   assert.equal(firstRoyalEntry.entryCount, 1);
   assert.equal(firstRoyalEntry.myEntry.tokenId, 1);
   assert.equal(firstRoyalEntry.myEntry.level, 1);
-  const spareRoyalEntry = await royal.enterRoyal({ address: royalWallets[1], tokenId: 5 });
+  const spareRoyalEntry = await royalEnter(royal, 1, 5);
   assert.equal(spareRoyalEntry.entryCount, 2);
   const originalEnteredAt = spareRoyalEntry.myEntry.enteredAt;
   royalNow += 60_000;
-  const changedRoyalEntry = await royal.enterRoyal({ address: royalWallets[1], tokenId: 2 });
+  // A card change also needs the owner's signature for the new card.
+  const changePrep = await royal.prepareRoyalEntry({ address: royalWallets[1], tokenId: 2 });
+  const changeBadSigned = signFor(royalAccounts[0], changePrep.txns)[0];
+  await assert.rejects(
+    () => royal.enterRoyal({ address: royalWallets[1], tokenId: 2, signedTxn: changeBadSigned }),
+    (err) => err.code === 'BAD_SIGNATURE',
+    'a card change with a bad signature is rejected'
+  );
+  const changedRoyalEntry = await royal.enterRoyal({
+    address: royalWallets[1],
+    tokenId: 2,
+    signedTxn: signFor(royalAccounts[1], changePrep.txns)[0],
+  });
   assert.equal(changedRoyalEntry.entryCount, 2, 'one entry per wallet when the card changes');
   assert.equal(changedRoyalEntry.myEntry.tokenId, 2);
   assert.equal(changedRoyalEntry.myEntry.enteredAt, originalEnteredAt, 'card change keeps the original entry time');
   assert.equal(changedRoyalEntry.myEntry.level, 5, 'the Royal uses the real card level');
-  await royal.enterRoyal({ address: royalWallets[2], tokenId: 3 });
-  await royal.enterRoyal({ address: royalWallets[3], tokenId: 4 });
-  const fullRoyalWeek = await royal.enterRoyal({ address: royalWallets[4], tokenId: 6 });
+  await royalEnter(royal, 2, 3);
+  await royalEnter(royal, 3, 4);
+  const fullRoyalWeek = await royalEnter(royal, 4, 6);
   assert.equal(fullRoyalWeek.entryCount, 5);
   assert.equal(fullRoyalWeek.entries.length, 5);
 
   // Lock the week: all 5 places pay once, no NFT writes, no battle rest/XP.
-  royalNow = Date.UTC(2026, 11, 28, 0, 0, 5);
+  royalNow = Date.UTC(2026, 11, 29, 22, 20, 5);
   const royalAfterLock = await royal.royalState({ address: royalWallets[0] });
-  assert.equal(royalAfterLock.weekKey, '2026-12-28');
+  assert.equal(royalAfterLock.weekKey, '2026-12-29');
   assert.equal(royalAfterLock.entryCount, 0);
-  const royalWeekOne = royalAfterLock.history.find((week) => week.weekKey === '2026-12-21');
+  const royalWeekOne = royalAfterLock.history.find((week) => week.weekKey === '2026-12-22');
   assert.ok(royalWeekOne, 'the locked week appears in the Royal history');
   assert.equal(royalWeekOne.void, false);
   assert.equal(royalWeekOne.entryCount, 5);
@@ -2378,7 +2482,7 @@ try {
   assert.equal(royalStore.state.profiles[fifthAddress].seeds, 500);
   assert.equal((await royalSeeds.profileFor(winnerAddress)).canClaim, true, 'first prize can withdraw seeds');
   assert.equal((await royalSeeds.profileFor(fifthAddress)).canClaim, false, 'fifth prize needs 500 more seeds to withdraw');
-  assert.equal(royalStore.state.royal.weeks['2026-12-21'].entries ? Object.keys(royalStore.state.royal.weeks['2026-12-21'].entries).length : 0, 0, 'resolved week drops its entry list');
+  assert.equal(royalStore.state.royal.weeks['2026-12-22'].entries ? Object.keys(royalStore.state.royal.weeks['2026-12-22'].entries).length : 0, 0, 'resolved week drops its entry list');
   assert.equal(royalStore.state.progress['2'].xp, 1000, 'the Royal does not change card mastery');
   assert.equal(royalStore.state.progress['2'].wins, undefined, 'the Royal does not change the battle record');
   assert.equal(sent.length, sentBeforeRoyal, 'the Royal pays seeds in the ledger and writes no NFT notes');
@@ -2424,15 +2528,15 @@ try {
     () => royalSeeds.awardPrize(prizeTester, 5000, 'weekly-test-prize'),
     (err) => err.code === 'PRIZE_CONFLICT'
   );
-  pass('weekly Battle Royal: UTC week clock, one entry per wallet, real card levels, lock ownership check, free card choice');
+  pass('weekly Battle Royal: Tuesday 22:20 UTC week clock, wallet-signed entry and card change, bad signatures rejected, real card levels, lock ownership check');
 
   // Week with one entry is void and pays nothing.
-  royalNow = Date.UTC(2026, 11, 28, 12, 0, 0);
-  await royal.enterRoyal({ address: royalWallets[0], tokenId: 1 });
+  royalNow = Date.UTC(2026, 11, 30, 12, 0, 0);
+  await royalEnter(royal, 0, 1);
   const profilesBeforeVoid = JSON.stringify(royalStore.state.profiles);
-  royalNow = Date.UTC(2027, 0, 4, 0, 0, 5);
+  royalNow = Date.UTC(2027, 0, 5, 22, 20, 5);
   const weekTwoState = await royal.royalState({ address: royalWallets[0] });
-  const royalWeekTwo = weekTwoState.history.find((week) => week.weekKey === '2026-12-28');
+  const royalWeekTwo = weekTwoState.history.find((week) => week.weekKey === '2026-12-29');
   assert.ok(royalWeekTwo, 'the one-entry week is resolved');
   assert.equal(royalWeekTwo.entryCount, 1);
   assert.equal(royalWeekTwo.void, true, 'a week needs at least 2 entries');
@@ -2442,14 +2546,14 @@ try {
   assert.equal(JSON.stringify(royalStore.state.profiles), profilesBeforeVoid, 'a void week pays no seeds');
 
   // A card sold before lock is removed; only the remaining entries fight and win.
-  royalNow = Date.UTC(2027, 0, 4, 12, 0, 0);
-  await royal.enterRoyal({ address: royalWallets[0], tokenId: 1 });
-  await royal.enterRoyal({ address: royalWallets[1], tokenId: 2 });
-  await royal.enterRoyal({ address: royalWallets[2], tokenId: 3 });
+  royalNow = Date.UTC(2027, 0, 6, 12, 0, 0);
+  await royalEnter(royal, 0, 1);
+  await royalEnter(royal, 1, 2);
+  await royalEnter(royal, 2, 3);
   stubHoldings.set(royalWallets[1], [{ assetId: royalAsset(5), amount: 1n }]);
-  royalNow = Date.UTC(2027, 0, 11, 0, 0, 5);
+  royalNow = Date.UTC(2027, 0, 12, 22, 20, 5);
   const weekThreeState = await royal.royalState({ address: royalWallets[1] });
-  const royalWeekThree = weekThreeState.history.find((week) => week.weekKey === '2027-01-04');
+  const royalWeekThree = weekThreeState.history.find((week) => week.weekKey === '2027-01-05');
   assert.ok(royalWeekThree);
   assert.equal(royalWeekThree.void, false);
   assert.equal(royalWeekThree.entryCount, 2, 'entry with a sold card is removed at the lock');

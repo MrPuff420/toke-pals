@@ -2768,8 +2768,8 @@ export default function App() {
                       <span className="play-option-tag">Free weekly · Top 5 HSED</span>
                       <strong>Weekly Royal</strong>
                       <span className="play-option-desc">
-                        Enter one card for free. Every Monday the arena runs one Battle Royal. The top
-                        5 cards win HSED seeds.
+                        Enter one card for free. Every Tuesday at 22:20 UTC the arena runs one Battle
+                        Royal. The top 5 cards win HSED seeds.
                       </span>
                       <span className="play-option-cta">Open Weekly Royal →</span>
                     </span>
@@ -2846,6 +2846,7 @@ export default function App() {
                 config={config}
                 onConnect={handleConnect}
                 onAdopt={() => selectTab('adopt')}
+                signGroup={signGroup}
               />
             </div>
           </div>

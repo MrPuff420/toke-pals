@@ -315,10 +315,22 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     res.json(await battles.royalState({ address: req.query.address }));
   });
 
+  app.post('/api/royal/prepare', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    res.json(await battles.prepareRoyalEntry({ address: body.address, tokenId: body.tokenId }));
+  });
+
   app.post('/api/royal/enter', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
-    res.json(await battles.enterRoyal({ address: body.address, tokenId: body.tokenId }));
+    res.json(
+      await battles.enterRoyal({
+        address: body.address,
+        tokenId: body.tokenId,
+        signedTxn: body.signedTxn,
+      })
+    );
   });
 
   // ----- wallet seed profile and seed token withdrawals -----

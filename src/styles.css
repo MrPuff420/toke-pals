@@ -3588,6 +3588,12 @@ button {
   line-height: 1.25;
   color: var(--cream);
 }
+.royal-week-cell small {
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  line-height: 1.3;
+  color: var(--lav);
+}
 .royal-prizes {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

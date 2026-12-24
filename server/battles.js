@@ -7,6 +7,7 @@ import {
   getAccountAssetBalance,
   isValidAddress,
   submitGroupAndConfirm,
+  verifySignedTxn,
 } from './algorand.js';
 import {
   levelForXp,
@@ -23,7 +24,14 @@ import {
   STICKER_FLING_LIVES,
 } from '../shared/mastery.js';
 import { HOLES } from '../src/flickPhysics.js';
-import { ROYAL_MIN_ENTRIES, ROYAL_PRIZES, royalWeekInfo } from '../shared/royal.js';
+import {
+  ROYAL_AUTH_TTL_MS,
+  ROYAL_MIN_ENTRIES,
+  ROYAL_PRIZES,
+  parseRoyalAuthNote,
+  royalAuthNote,
+  royalWeekInfo,
+} from '../shared/royal.js';
 import { royalRngFor, simulateRoyal } from './royal.js';
 
 export { BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL, battleWinSeedsForLevel };
@@ -1463,6 +1471,116 @@ export function createBattleManager({
       }));
   }
 
+  function royalLockedError() {
+    return new AppError(
+      409,
+      "This week's Royal is locked. Entries open again on Tuesday at 22:20 UTC.",
+      'ROYAL_LOCKED'
+    );
+  }
+
+  /**
+   * Build the free 0 ALGO message a wallet signs to enter the Royal or switch
+   * its card. The signature proves the caller owns the wallet address.
+   */
+  async function prepareRoyalEntry({ address: rawAddress, tokenId: rawTokenId }) {
+    const owner = String(rawAddress || '').trim();
+    if (!isValidAddress(owner)) {
+      throw new AppError(400, 'Connect a valid Algorand wallet to enter the Royal.', 'BAD_ADDRESS');
+    }
+    const tokenId = parseTokenId(rawTokenId);
+    if (!collection.getToken(tokenId)) {
+      throw new AppError(400, 'That Toke Pal card does not exist.', 'BAD_TOKEN');
+    }
+    const info = royalWeekInfo(now());
+    if (!info.open) throw royalLockedError();
+    const issuedAt = now();
+    const mainnet = network?.key === 'mainnet';
+    const txn = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
+      sender: owner,
+      receiver: owner,
+      amount: 0,
+      note: new TextEncoder().encode(royalAuthNote({ weekKey: info.key, tokenId, issuedAt })),
+      suggestedParams: {
+        fee: 1000,
+        flatFee: true,
+        firstValid: 1,
+        lastValid: 1001,
+        genesisID: mainnet ? 'mainnet-v1.0' : 'testnet-v1.0',
+        genesisHash: new Uint8Array(
+          Buffer.from(
+            mainnet
+              ? 'wGHE2Pwdvd7S12BL5FaOP20EGYesN73ktiC1qzkkit8='
+              : 'SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=',
+            'base64'
+          )
+        ),
+      },
+    });
+    return {
+      action: 'royal-entry',
+      weekKey: info.key,
+      tokenId,
+      txnId: txn.txID(),
+      txns: [Buffer.from(algosdk.encodeUnsignedTransaction(txn)).toString('base64')],
+      signerIndexes: [0],
+      network: network?.key || 'testnet',
+      expiresAt: issuedAt + ROYAL_AUTH_TTL_MS,
+    };
+  }
+
+  /** Check the wallet signature and that it signs this week's card entry. */
+  function verifyRoyalEntryAuth({ address, tokenId, signedTxn, weekKey, at }) {
+    if (typeof signedTxn !== 'string' || !signedTxn) {
+      throw new AppError(400, 'Approve the Royal entry in your wallet first.', 'MISSING_SIGNED_TXN');
+    }
+    let decoded;
+    try {
+      decoded = algosdk.decodeSignedTransaction(
+        new Uint8Array(Buffer.from(signedTxn, 'base64'))
+      );
+    } catch {
+      throw new AppError(400, 'The wallet returned an unreadable transaction.', 'BAD_SIGNED_TXN');
+    }
+    const txn = decoded?.txn;
+    if (!txn) {
+      throw new AppError(400, 'The wallet returned an unreadable transaction.', 'BAD_SIGNED_TXN');
+    }
+    // verifySignedTxn checks the sender, the Ed25519 signature and rekeying.
+    verifySignedTxn(signedTxn, { txnId: txn.txID(), address });
+    const payment = txn.payment;
+    if (
+      txn.type !== 'pay' ||
+      !payment ||
+      payment.receiver.toString() !== address ||
+      BigInt(payment.amount ?? 0) !== 0n ||
+      txn.closeRemainderTo ||
+      txn.rekeyTo ||
+      whole(txn.fee) > 2000
+    ) {
+      throw new AppError(
+        400,
+        'The wallet signed a different Royal request. Approve the Royal entry again.',
+        'ROYAL_AUTH_MISMATCH'
+      );
+    }
+    const parsed = parseRoyalAuthNote(txn.note);
+    if (!parsed || parsed.weekKey !== weekKey || parsed.tokenId !== tokenId) {
+      throw new AppError(
+        400,
+        'The wallet signed a different Royal request. Approve the Royal entry again.',
+        'ROYAL_AUTH_MISMATCH'
+      );
+    }
+    if (parsed.issuedAt - at > 60_000 || at - parsed.issuedAt > ROYAL_AUTH_TTL_MS) {
+      throw new AppError(
+        400,
+        'The Royal signature expired. Approve the entry again in your wallet.',
+        'ROYAL_AUTH_EXPIRED'
+      );
+    }
+  }
+
   async function royalState({ address = null } = {}) {
     await finalizeRoyal();
     const nowMs = now();
@@ -1509,17 +1627,23 @@ export function createBattleManager({
     return { ...data, myEntry };
   }
 
-  async function enterRoyal({ address, tokenId: rawTokenId }) {
+  async function enterRoyal({ address, tokenId: rawTokenId, signedTxn }) {
     const tokenId = parseTokenId(rawTokenId);
     const owner = String(address || '').trim();
-    const info = royalWeekInfo(now());
-    if (!info.open) {
-      throw new AppError(
-        409,
-        "This week's Royal is locked. Entries open again on Monday at 00:00 UTC.",
-        'ROYAL_LOCKED'
-      );
+    if (!isValidAddress(owner)) {
+      throw new AppError(400, 'Connect a valid Algorand wallet to enter the Royal.', 'BAD_ADDRESS');
     }
+    const info = royalWeekInfo(now());
+    if (!info.open) throw royalLockedError();
+    // A valid wallet signature for this week and card is required before the
+    // ownership check, so another wallet cannot enter or change with this one.
+    verifyRoyalEntryAuth({
+      address: owner,
+      tokenId,
+      signedTxn,
+      weekKey: info.key,
+      at: now(),
+    });
     await validateOwnership(tokenId, owner);
     await store.withLock(async () => {
       ensureRoyal();
@@ -1534,13 +1658,7 @@ export function createBattleManager({
         entries: {},
       };
       if (!week.entries || typeof week.entries !== 'object') week.entries = {};
-      if (week.result) {
-        throw new AppError(
-          409,
-          "This week's Royal is locked. Entries open again on Monday at 00:00 UTC.",
-          'ROYAL_LOCKED'
-        );
-      }
+      if (week.result) throw royalLockedError();
       const existing = week.entries[owner];
       week.entries[owner] = {
         address: owner,
@@ -1564,6 +1682,7 @@ export function createBattleManager({
     leaderboard,
     holderForToken,
     royalState,
+    prepareRoyalEntry,
     enterRoyal,
     finalizeRoyal,
   };
