@@ -487,6 +487,15 @@ export function createBattleManager({
     if (!isValidAddress(address)) {
       throw new AppError(400, 'Connect a valid Algorand wallet before battling.', 'BAD_ADDRESS');
     }
+    // Unsold pals stay in the treasury wallet, but they are not playable or
+    // care-ready until a buyer adopts them.
+    if (treasury?.address && address === treasury.address && !isAdoptedCard(tokenId)) {
+      throw new AppError(
+        403,
+        'This pal is still in the box. It cannot be played or cared for until it is adopted.',
+        'NOT_ADOPTED'
+      );
+    }
     const asset = store.state.assets[String(tokenId)];
     if (!asset || !asset.assetId) {
       throw new AppError(

@@ -12,10 +12,11 @@ import { bonusPctForLevel, levelForXp } from './mastery.js';
 
 const pad = (n) => String(n).padStart(3, '0');
 
-export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progress = {}, onSelect }) {
+export default function StickerBook({ tokens, ownedIds = [], heldIds = [], mastery = {}, progress = {}, onSelect }) {
   const [status, setStatus] = useState('all');
   const [hangoutFilter, setHangoutFilter] = useState('all');
   const ownedSet = useMemo(() => new Set(ownedIds || []), [ownedIds]);
+  const heldSet = useMemo(() => new Set(heldIds || []), [heldIds]);
 
   const data = useMemo(() => {
     const list = tokens || [];
@@ -92,6 +93,12 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progr
   const { list, goldList, goldCompleteKeys, palList, strainList, hangoutList, sorted } = data;
   const total = list.length;
   const ownedCount = useMemo(() => list.filter((t) => ownedSet.has(t.id)).length, [list, ownedSet]);
+  // Cards held in the wallet but not adopted yet (for example unsold treasury
+  // pals) stay visible in full colour, but do not count as owned for play.
+  const heldOnlyCount = useMemo(
+    () => list.filter((t) => !ownedSet.has(t.id) && heldSet.has(t.id)).length,
+    [list, ownedSet, heldSet]
+  );
   const goldComplete = goldList.filter((s) => s.complete).length;
   const badgeList = [...palList, ...strainList, ...hangoutList];
   const badgeComplete = badgeList.filter((b) => b.complete).length;
@@ -99,7 +106,7 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progr
   const filters = [
     { key: 'all', label: 'All', count: total },
     { key: 'owned', label: 'Owned', count: ownedCount },
-    { key: 'missing', label: 'Missing', count: total - ownedCount },
+    { key: 'missing', label: 'Missing', count: total - ownedCount - heldOnlyCount },
   ];
 
   const ownedByHangout = useMemo(() => {
@@ -115,12 +122,14 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progr
 
   const visible = useMemo(() => {
     return sorted.filter((t) => {
-      if (status === 'owned' && !ownedSet.has(t.id)) return false;
-      if (status === 'missing' && ownedSet.has(t.id)) return false;
+      const owned = ownedSet.has(t.id);
+      const held = heldSet.has(t.id);
+      if (status === 'owned' && !owned) return false;
+      if (status === 'missing' && (owned || held)) return false;
       if (hangoutFilter !== 'all' && t.hangoutSlug !== hangoutFilter) return false;
       return true;
     });
-  }, [sorted, status, hangoutFilter, ownedSet]);
+  }, [sorted, status, hangoutFilter, ownedSet, heldSet]);
 
   return (
     <section id="book" className="book" aria-labelledby="book-title">
@@ -286,19 +295,25 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progr
         <div className="book-grid">
           {visible.map((t) => {
             const isOwned = ownedSet.has(t.id);
+            const isHeld = !isOwned && heldSet.has(t.id);
             const isGold = goldCompleteKeys.has(`${t.palSlug}|${t.hangoutSlug}`);
             const cardMastery = levelForXp(mastery?.[t.id] || 0);
             const careBadge = isOwned && Boolean(progress?.[t.id]?.care?.badgeEarned);
             const podBadge = isOwned && Boolean(progress?.[t.id]?.care?.podBadgeEarned);
             const badgeNote = `${careBadge ? ' · Care Pal badge' : ''}${podBadge ? ' · Pod Raised badge' : ''}`;
+            const stateNote = isOwned
+              ? `in your box · Mastery Lv ${cardMastery.level}${badgeNote}`
+              : isHeld
+                ? 'held in wallet · not adopted yet'
+                : 'missing';
             return (
               <button
                 key={t.id}
                 type="button"
-                className={`book-tile ${isOwned ? 'is-owned' : 'is-missing'} ${isGold ? 'is-gold' : ''}`}
+                className={`book-tile ${isOwned ? 'is-owned' : isHeld ? 'is-held' : 'is-missing'} ${isGold ? 'is-gold' : ''}`}
                 onClick={() => onSelect(t.id)}
-                title={`#${pad(t.id)} ${t.pal} · ${t.strain} · ${t.hangout} — ${isOwned ? `in your box · Mastery Lv ${cardMastery.level}${badgeNote}` : 'missing'}`}
-                aria-label={`#${pad(t.id)} ${t.pal}, ${t.strain}, ${t.hangout}, ${isOwned ? `owned, Mastery level ${cardMastery.level}${badgeNote}` : 'missing'}`}
+                title={`#${pad(t.id)} ${t.pal} · ${t.strain} · ${t.hangout} — ${stateNote}`}
+                aria-label={`#${pad(t.id)} ${t.pal}, ${t.strain}, ${t.hangout}, ${isOwned ? `owned, Mastery level ${cardMastery.level}${badgeNote}` : isHeld ? 'held in wallet, not adopted yet' : 'missing'}`}
               >
                 <img
                   src={t.thumb || `/thumbs/${pad(t.id)}.jpg`}
@@ -310,6 +325,7 @@ export default function StickerBook({ tokens, ownedIds = [], mastery = {}, progr
                   draggable="false"
                 />
                 {t.holo && <span className="book-tile-holo" aria-hidden="true">H</span>}
+                {isHeld && <span className="book-tile-held">HELD</span>}
                 {isOwned && isGold && <span className="book-tile-gold" aria-hidden="true">★</span>}
                 {podBadge && (
                   <span className="book-tile-pod" title="Pod Raised badge" aria-label="Pod Raised badge">

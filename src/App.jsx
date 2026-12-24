@@ -1078,7 +1078,9 @@ function PalDex({
   page,
   onPageChange,
   onSelect,
+  heldIds = [],
 }) {
+  const heldSet = useMemo(() => new Set(heldIds || []), [heldIds]);
   const minted = state?.minted ?? 0;
   const total = state?.total ?? tokens.length;
   const filters = [
@@ -1200,14 +1202,15 @@ function PalDex({
         <div className="pal-grid">
           {visible.map((token) => {
             const record = mintedMap.get(token.id);
+            const held = !record && heldSet.has(token.id);
             return (
               <button
                 key={token.id}
                 type="button"
-                className={`pal-card ${record ? 'is-minted' : ''} ${token.holo ? 'is-holo' : ''}`}
+                className={`pal-card ${record ? 'is-minted' : ''} ${held ? 'is-held' : ''} ${token.holo ? 'is-holo' : ''}`}
                 style={{ '--hang': token.hangoutHex }}
                 onClick={() => onSelect(token.id)}
-                aria-label={`${token.name}, ${token.pal}, ${token.strain} strain, ${token.hangout}, ${token.vibe} vibe, ${token.finish}, ${record ? 'adopted' : 'available'}`}
+                aria-label={`${token.name}, ${token.pal}, ${token.strain} strain, ${token.hangout}, ${token.vibe} vibe, ${token.finish}, ${record ? 'adopted' : held ? 'held, not adopted yet' : 'available'}`}
               >
                 <div className="pal-card-head">
                   <span className="pal-card-name">{token.pal}</span>
@@ -1218,6 +1221,7 @@ function PalDex({
                   {token.holo && <span className="foil" aria-hidden="true" />}
                   {token.holo && <span className="holo-tag">★ HOLO</span>}
                   {record && <span className="minted-tag">ADOPTED</span>}
+                  {held && <span className="minted-tag minted-tag-held">HELD</span>}
                 </div>
                 <div className="pal-card-foot">
                   <span className="mini-tag"><i style={{ backgroundColor: token.strainHex }} aria-hidden="true" />{token.strain}</span>
@@ -2619,10 +2623,10 @@ export default function App() {
   const tokens = collection?.tokens || [];
   const mintedMap = useMemo(() => new Map((state?.mints || []).map((record) => [record.token, record])), [state]);
 
-  // Cards in the player's box: the connected wallet's mints plus the Toke Pal
-  // assets it holds on chain. Transfers keep working because the chain is the
-  // source of truth for holdings.
-  const ownedIds = useMemo(() => {
+  // Every Toke Pal asset the connected wallet holds on chain, including the
+  // unsold pals kept in the treasury wallet. Used to show held cards in the
+  // Sticker Book and Pal-dex.
+  const heldIds = useMemo(() => {
     if (!state?.mints) return [];
     if (!address) return [];
     const ids = new Set();
@@ -2637,6 +2641,10 @@ export default function App() {
     }
     return [...ids].sort((a, b) => a - b);
   }, [state, address, holdings]);
+  const heldSet = useMemo(() => new Set(heldIds), [heldIds]);
+  // Cards the player can use for play and care: only adopted cards this
+  // wallet holds. Unsold treasury-held pals stay visible but are not owned yet.
+  const ownedIds = useMemo(() => heldIds.filter((id) => mintedMap.has(id)), [heldIds, mintedMap]);
   const ownedSet = useMemo(() => new Set(ownedIds), [ownedIds]);
   const localSeeds = address ? Math.max(0, Math.floor(Number(seedCounts[address]) || 0)) : 0;
   const profileSeeds =
@@ -3133,13 +3141,14 @@ export default function App() {
               aria-labelledby="subtab-book"
               hidden={subTabs.collect !== 'book'}
             >
-              <StickerBook
-                tokens={tokens}
-                ownedIds={ownedIds}
-                mastery={mastery}
-                progress={progress}
-                onSelect={openModal}
-              />
+                              <StickerBook
+                  tokens={tokens}
+                  ownedIds={ownedIds}
+                  heldIds={heldIds}
+                  mastery={mastery}
+                  progress={progress}
+                  onSelect={openModal}
+                />
             </div>
             <div
               id="panel-paldex"
@@ -3148,10 +3157,11 @@ export default function App() {
               aria-labelledby="subtab-paldex"
               hidden={subTabs.collect !== 'paldex'}
             >
-              <PalDex
-                tokens={tokens}
-                mintedMap={mintedMap}
-                state={state}
+                              <PalDex
+                  tokens={tokens}
+                  mintedMap={mintedMap}
+                  heldIds={heldIds}
+                  state={state}
                 filter={filter}
                 hangoutFilter={hangoutFilter}
                 holoOnly={holoOnly}

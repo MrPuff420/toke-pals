@@ -1199,6 +1199,8 @@ button {
 .pal-card-open { color: #b3266b; }
 .pal-card.is-minted { background-color: #f1ead6; }
 .pal-card.is-minted.is-holo { background: linear-gradient(150deg, #f4eedb 0%, #ffe4f4 34%, #e2f7ff 66%, #fff3cf 100%); }
+.pal-card.is-held { background-color: #e9f7ff; }
+.minted-tag-held { background: var(--cyan); transform: rotate(2deg); }
 
 .dex-pager {
   display: flex;
@@ -2575,6 +2577,21 @@ button {
 .book-tile:focus-visible { outline: 3px solid var(--cyan); outline-offset: 2px; }
 .book-tile.is-owned { background: var(--cream); }
 .book-tile.is-owned .book-tile-num { color: var(--ink); }
+.book-tile.is-held { background: #e6f4ff; }
+.book-tile.is-held .book-tile-num { color: #2a1b58; }
+.book-tile-held {
+  position: absolute;
+  left: 5px;
+  bottom: 22px;
+  padding: 1px 4px;
+  border: 2px solid var(--ink);
+  border-radius: 5px;
+  background: var(--cyan);
+  color: var(--ink);
+  font-family: var(--font-pixel);
+  font-size: 0.4rem;
+  line-height: 1.2;
+}
 .book-tile.is-gold { border-color: var(--yellow); box-shadow: 0 0 0 2px var(--yellow), 2px 2px 0 var(--shadow); }
 .book-tile.is-missing img { filter: grayscale(1) brightness(0.5) contrast(0.9); opacity: 0.6; }
 .book-tile.is-missing:hover img { filter: grayscale(0.4) brightness(0.85); opacity: 0.9; }
