@@ -453,6 +453,8 @@ export default function Battle({
                   HSED. Higher card levels pay more HSED per win. Wins and losses go on the card&apos;s record.
                   Each card rests {BATTLE_COOLDOWN_MINUTES}{' '}
                   minutes between fights. Hologram cards rest half as long. The level cap is {MASTERY_MAX}.
+                  {' '}Each fight writes a new note into the card on chain.{' '}
+                  <a href="#chain">How card updates work →</a>
         </p>
       </div>
 

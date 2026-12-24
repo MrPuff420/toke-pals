@@ -26,7 +26,7 @@ const TOP_TABS = [
   { key: 'play', label: 'Play', hint: 'Sticker Flick · AI Battle · Royal' },
   { key: 'leaders', label: 'Leaders', hint: 'Top cards · wallet holders' },
   { key: 'collect', label: 'Collect', hint: 'Sticker Book · Pal-dex' },
-  { key: 'info', label: 'Info', hint: 'Facts · Rules · Perks' },
+  { key: 'info', label: 'Info', hint: 'Facts · Rules · Chain · Perks' },
 ];
 const SUB_TABS = {
   play: [
@@ -42,6 +42,7 @@ const SUB_TABS = {
   info: [
     { key: 'facts', label: 'Facts' },
     { key: 'how', label: 'Rules' },
+    { key: 'chain', label: 'Blockchain' },
     { key: 'powers', label: 'Perks' },
   ],
 };
@@ -63,6 +64,7 @@ const HASH_ROUTES = {
   paldex: { tab: 'collect', sub: 'paldex' },
   facts: { tab: 'info', sub: 'facts' },
   how: { tab: 'info', sub: 'how' },
+  chain: { tab: 'info', sub: 'chain' },
   powers: { tab: 'info', sub: 'powers' },
   leaders: { tab: 'leaders', sub: null },
   admin: { tab: 'admin', sub: null },
@@ -1120,6 +1122,77 @@ function HowItWorks({ config }) {
             {' '}Need test ALGO?{' '}
             <a href={config.network.faucetUrl} target="_blank" rel="noreferrer">
               Use the {config.network.label} faucet <ArrowIcon size={11} />
+            </a>
+          </>
+        )}
+      </p>
+    </section>
+  );
+}
+
+const ONCHAIN_FACTS = [
+  {
+    tag: '01 · The NFT',
+    title: 'Your card is an NFT.',
+    text: 'Each pal is one Algorand asset. The wallet that holds the asset owns the card. When you sell or trade the card, the new owner gets the card and its record.',
+  },
+  {
+    tag: '02 · The note',
+    title: 'The record is the card note.',
+    text: 'The record is a short text block stored on the card. It is called an ARC-69 note. Anyone can read it on an Algorand explorer. It holds the card traits, level, XP, wins, losses, streak and best streak. The art and traits never change.',
+  },
+  {
+    tag: '03 · The updates',
+    title: 'When the note updates.',
+    text: 'Adoption writes the first note. Sticker Flick writes a new note when a card levels up. AI Battle writes a new note after every fight. Care writes a new note when a press levels the card up.',
+  },
+  {
+    tag: '04 · Fees',
+    title: 'The treasury pays. You do not sign.',
+    text: 'The treasury wallet signs and pays the small network fee for each note update. You do not sign and do not pay for card updates. You sign only to adopt a pal, claim seed tokens or enter the Weekly Royal.',
+  },
+  {
+    tag: '05 · Slow network',
+    title: 'If the network is slow.',
+    text: 'The game saves your result first, then sends the note update. The Battle screen shows “Updated on chain” with a link to the transaction. If an update fails, the server retries it. You can also press “Retry update”.',
+  },
+  {
+    tag: '06 · Off chain',
+    title: 'What stays off chain.',
+    text: 'Seed wins, care bond totals, cooldowns and Sticker Flick run state stay on the game server. Seed tokens are real Algorand assets (HSED). They go to your wallet when you claim them.',
+  },
+];
+
+function BlockchainInfo({ config }) {
+  const label = config?.network?.label || 'TestNet';
+  const explorer = config?.network?.explorerBase;
+  return (
+    <section id="onchain" className="onchain" aria-labelledby="onchain-title">
+      <div className="onchain-head">
+        <span className="kicker">On the blockchain</span>
+        <h2 id="onchain-title">How your card updates on chain.</h2>
+        <p className="section-lead">
+          Every Toke Pal is an NFT on Algorand {label}. The chain holds who owns the card. A short
+          public record on the card holds how it grows.
+        </p>
+      </div>
+      <div className="onchain-grid">
+        {ONCHAIN_FACTS.map((fact) => (
+          <article className="onchain-card" key={fact.tag}>
+            <span className="onchain-num">{fact.tag}</span>
+            <h3>{fact.title}</h3>
+            <p>{fact.text}</p>
+          </article>
+        ))}
+      </div>
+      <p className="onchain-foot">
+        The note holds no wallet address and no personal data. The chain shows which wallet holds each
+        card, the same as any Algorand asset.
+        {explorer && (
+          <>
+            {' '}
+            <a href={explorer} target="_blank" rel="noreferrer">
+              Open the {label} explorer <ArrowIcon size={11} />
             </a>
           </>
         )}
@@ -3344,6 +3417,15 @@ export default function App() {
               hidden={subTabs.info !== 'how'}
             >
               <HowItWorks config={config} />
+            </div>
+            <div
+              id="panel-chain"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-chain"
+              hidden={subTabs.info !== 'chain'}
+            >
+              <BlockchainInfo config={config} />
             </div>
             <div
               id="panel-powers"
