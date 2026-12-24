@@ -7,6 +7,7 @@ import Royal from './Royal.jsx';
 import StickerBook from './StickerBook.jsx';
 import Leaderboard from './Leaderboard.jsx';
 import CarePanel from './Care.jsx';
+import { careRestLabel } from '../shared/care.js';
 import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
 import { bonusPctForLevel, levelForXp, readMastery, writeMastery } from './mastery.js';
 import { spotlightIdForDate } from './spotlight.js';
@@ -541,6 +542,7 @@ function PalPod({
   const [reaction, setReaction] = useState(null);
   const [bubble, setBubble] = useState(null);
   const [counter, setCounter] = useState(0);
+  const [careClock, setCareClock] = useState(() => Date.now());
   const timerRef = useRef(null);
 
   const loaded = Boolean(state);
@@ -564,8 +566,18 @@ function PalPod({
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
+  // Cooldown between saved care presses on the pod pal when the wallet owns it.
+  const careCooldownUntil = owned && care ? Math.max(0, Number(care.cooldownUntil) || 0) : 0;
+  useEffect(() => {
+    if (!careCooldownUntil) return undefined;
+    setCareClock(Date.now());
+    const timer = setInterval(() => setCareClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [careCooldownUntil]);
+  const careCoolingLeft = careCooldownUntil > careClock ? careCooldownUntil - careClock : 0;
+
   const poke = (type) => {
-    if (!token) return;
+    if (!token || careCoolingLeft > 0) return;
     const info = REACTIONS[type];
     const n = counter + 1;
     setCounter(n);
@@ -740,9 +752,18 @@ function PalPod({
         </div>
 
         <div className="pod-buttons" role="group" aria-label="Play with this pal">
-          <button type="button" className="pad-btn pad-poke" onClick={() => poke('poke')}>POKE</button>
-          <button type="button" className="pad-btn pad-treat" onClick={() => poke('treat')}>TREAT</button>
-          <button type="button" className="pad-btn pad-pet" onClick={() => poke('pet')}>PET</button>
+          <button type="button" className="pad-btn pad-poke" onClick={() => poke('poke')} disabled={careCoolingLeft > 0}>
+            <span>POKE</span>
+            {careCoolingLeft > 0 && <small className="pad-btn-timer">{careRestLabel(careCoolingLeft)}</small>}
+          </button>
+          <button type="button" className="pad-btn pad-treat" onClick={() => poke('treat')} disabled={careCoolingLeft > 0}>
+            <span>TREAT</span>
+            {careCoolingLeft > 0 && <small className="pad-btn-timer">{careRestLabel(careCoolingLeft)}</small>}
+          </button>
+          <button type="button" className="pad-btn pad-pet" onClick={() => poke('pet')} disabled={careCoolingLeft > 0}>
+            <span>PET</span>
+            {careCoolingLeft > 0 && <small className="pad-btn-timer">{careRestLabel(careCoolingLeft)}</small>}
+          </button>
         </div>
 
         {token && owned && (

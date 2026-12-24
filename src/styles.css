@@ -561,6 +561,22 @@ button {
 
 .pad-btn:hover { filter: brightness(1.06); }
 .pad-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 var(--shadow); }
+.pad-btn:disabled {
+  cursor: not-allowed;
+  filter: saturate(0.5);
+  opacity: 0.7;
+  box-shadow: 0 3px 0 var(--shadow);
+  transform: translateY(1px);
+}
+.pad-btn:disabled:hover { filter: saturate(0.5); }
+.pad-btn-timer {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0;
+}
 .pad-poke { background: var(--cyan); }
 .pad-treat { background: var(--yellow); }
 .pad-pet { background: var(--peach); }
@@ -1597,6 +1613,7 @@ button {
 }
 .care-btn strong { font-family: var(--font-pixel); font-size: 0.6rem; letter-spacing: 0.03em; }
 .care-btn em { font-style: normal; opacity: 0.75; }
+.care-btn-timer { font-weight: 700; color: #7a2f4b; }
 .care-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 var(--shadow); }
 .care-btn:disabled { opacity: 0.6; cursor: default; }
 .care-poke { background: var(--cyan); }

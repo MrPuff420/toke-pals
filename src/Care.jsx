@@ -124,7 +124,11 @@ export default function CarePanel({ token, care, onCare, statusOnly = false }) {
                 disabled={Boolean(pending) || cooling}
               >
                 <strong>{pending === action ? '…' : LABELS[action]}</strong>
-                <span>{done ? 'Done today' : `${bits.join(' · ')} first today`}</span>
+                {cooling ? (
+                  <span className="care-btn-timer">{careRestLabel(cooldownLeft)}</span>
+                ) : (
+                  <span>{done ? 'Done today' : `${bits.join(' · ')} first today`}</span>
+                )}
                 <em>+{reward.bond} bond</em>
               </button>
             );
