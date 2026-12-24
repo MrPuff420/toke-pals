@@ -2642,10 +2642,10 @@ export default function App() {
     return [...ids].sort((a, b) => a - b);
   }, [state, address, holdings]);
   const heldSet = useMemo(() => new Set(heldIds), [heldIds]);
-  // Cards the player can use for play and care: only adopted cards this
-  // wallet holds. Unsold treasury-held pals stay visible but are not owned yet.
-  const ownedIds = useMemo(() => heldIds.filter((id) => mintedMap.has(id)), [heldIds, mintedMap]);
-  const ownedSet = useMemo(() => new Set(ownedIds), [ownedIds]);
+  // Any Toke Pal held in the wallet works for play and care, including pals
+  // received by trade. Adoption is not required.
+  const ownedIds = heldIds;
+  const ownedSet = heldSet;
   const localSeeds = address ? Math.max(0, Math.floor(Number(seedCounts[address]) || 0)) : 0;
   const profileSeeds =
     seedProfile.address === address && seedProfile.data ? Math.max(0, Math.floor(Number(seedProfile.data.seeds) || 0)) : 0;

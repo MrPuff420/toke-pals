@@ -2783,19 +2783,14 @@ try {
   royalStore.state.progress['4'] = { xp: 0 };
   delete royalStore.state.care['4'];
   await royalStore.save();
-  // The treasury holds unsold pals on chain, but they are not playable or
-  // care-ready until a buyer adopts them.
-  stubHoldings.set(treasury.address, [{ assetId: royalAsset(podCard), amount: 1n }]);
-  await assert.rejects(
-    () => royal.care({ address: treasury.address, tokenId: podCard, action: 'poke' }),
-    (err) => err.code === 'NOT_ADOPTED',
-    'the treasury cannot care for an unsold pal it holds'
-  );
-  await assert.rejects(
-    () => royal.fight({ address: treasury.address, tokenId: podCard, baseUrl: PUBLIC }),
-    (err) => err.code === 'NOT_ADOPTED',
-    'the treasury cannot battle with an unsold pal it holds'
-  );
+  // Any pal held in a wallet works for care and play, even before it is
+  // adopted from the shop (for example a pal moved by the treasury or a trade).
+  stubHoldings.set(treasury.address, [{ assetId: royalAsset(5), amount: 1n }]);
+  royalStore.state.progress['5'] = { xp: 0 };
+  delete royalStore.state.care['5'];
+  const heldUnsoldCare = await royal.care({ address: treasury.address, tokenId: 5, action: 'poke' });
+  assert.equal(heldUnsoldCare.gained.bond, CARE_BOND.poke, 'a held unsold pal can be cared for');
+  assert.equal(heldUnsoldCare.gained.xp, CARE_DAILY_XP.poke);
   stubHoldings.delete(treasury.address);
   royalNow = Date.UTC(2027, 0, 15, 10, 0, 0);
   const podProfilesBefore = JSON.stringify(royalStore.state.profiles || {});
