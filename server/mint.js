@@ -256,12 +256,32 @@ export function createMinter({
     });
   }
 
-  /** Map the asset ids held by an address to Toke Pal token ids. */
+  /**
+   * Map the asset ids held by an address to Toke Pal token ids. Every minted
+   * pal counts, sold or still held by the treasury in the box, so the treasury
+   * wallet sees the cards it holds on chain.
+   */
   async function holdingsFor(address, assetIds) {
-    return store.withLock(() => ({
-      address,
-      tokenIds: tokensFromAssetHoldings(store.state.mints.real, assetIds),
-    }));
+    return store.withLock(() => {
+      const byAsset = new Map();
+      for (const [id, asset] of Object.entries(store.state.assets || {})) {
+        if (asset?.assetId) byAsset.set(String(asset.assetId), Number(id));
+      }
+      for (const record of store.state.mints.real) {
+        if (record?.assetId !== null && record?.assetId !== undefined) {
+          byAsset.set(String(record.assetId), Number(record.token));
+        }
+      }
+      const held = new Set((assetIds || []).map(String));
+      const tokenIds = [
+        ...new Set(
+          [...held]
+            .map((assetId) => byAsset.get(assetId))
+            .filter((id) => Number.isInteger(id) && id >= 1 && id <= collection.total)
+        ),
+      ].sort((a, b) => a - b);
+      return { address, tokenIds };
+    });
   }
 
   /** Put a pending attempt back so the buyer can retry after a bad signature. */

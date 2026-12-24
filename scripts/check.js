@@ -925,6 +925,15 @@ try {
 
   const cancelPrep = await saleMinter.prepare({ mode: 'real', address: buyer, baseUrl: PUBLIC });
   assert.notEqual(cancelPrep.token, goodPrep.token, 'sold pal is never drawn again');
+  const soldHeld = await saleMinter.holdingsFor(buyer, [String(goodAttempt.assetId)]);
+  assert.deepEqual(soldHeld.tokenIds, [goodPrep.token], 'a sold pal in the wallet maps to its token id');
+  const unsoldAssetId = String(mintStore.state.assets[String(cancelPrep.token)].assetId);
+  const unsoldHeld = await saleMinter.holdingsFor(treasury.address, [unsoldAssetId]);
+  assert.deepEqual(
+    unsoldHeld.tokenIds,
+    [cancelPrep.token],
+    'a minted pal still held by the treasury counts as an on-chain holding'
+  );
   assert.equal((await saleMinter.cancel({ mode: 'real', attemptId: cancelPrep.attemptId })).cancelled, true);
   assert.equal((await saleMinter.getState('real')).inProgress, false);
 
