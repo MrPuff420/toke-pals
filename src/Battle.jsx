@@ -23,20 +23,130 @@ async function postJson(path, body) {
   return payload;
 }
 
-function FighterCard({ fighter, hp, art }) {
+function reduceMotion() {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function battleFxFor(entry) {
+  const text = String(entry?.text || '');
+  const side = entry?.side === 'player' || entry?.side === 'enemy' ? entry.side : 'system';
+  if (side === 'system') return { kind: 'system' };
+  const heal = /heals\b/i.test(text);
+  const down = /is down/i.test(text);
+  return {
+    kind: heal ? 'heal' : down ? 'down' : 'hit',
+    attacker: side,
+    target: side === 'player' ? 'enemy' : 'player',
+    crit: /critical/i.test(text),
+  };
+}
+
+function burstLabel(fx) {
+  if (!fx || fx.kind === 'system') return '';
+  if (fx.kind === 'heal') return 'HEAL';
+  if (fx.kind === 'down') return 'DOWN!';
+  return fx.crit ? 'CRIT!' : 'HIT!';
+}
+
+function FighterCard({ fighter, hp, art, fx = null, animKey = 0, side = 'player', showHp = true }) {
   const pct = fighter?.maxHp ? Math.max(0, Math.min(100, (Number(hp) / fighter.maxHp) * 100)) : 0;
+  const classes = [
+    'battle-fighter',
+    `side-${side}`,
+    fx && fx.kind === 'hit' && fx.attacker === side ? 'is-attacking' : '',
+    fx && fx.kind === 'hit' && fx.target === side ? 'is-hit' : '',
+    fx && fx.kind === 'down' && fx.target === side ? 'is-down' : '',
+    fx && fx.kind === 'heal' && fx.attacker === side ? 'is-healing' : '',
+  ].filter(Boolean).join(' ');
   return (
-    <div className="battle-fighter">
-      {art && <img src={art} alt="" width="160" height="160" />}
-      <strong>{fighter?.pal || 'Pal'}</strong>
-      <span>Lv {fighter?.level ?? 1} · {fighter?.strain || 'Unknown strain'}</span>
-      <div className="battle-hp" aria-hidden="true">
-        <div style={{ width: `${pct}%` }} />
+    <div className={classes}>
+      {art ? (
+        <img key={animKey} src={art} alt="" width="160" height="160" />
+      ) : (
+        <div key={animKey} className="battle-rival-hidden" aria-hidden="true">?</div>
+      )}
+      <strong>{fighter?.pal || 'AI rival'}</strong>
+      <span>{fighter ? `Lv ${fighter?.level ?? 1} · ${fighter?.strain || 'Unknown strain'}` : 'Mystery pal'}</span>
+      {showHp && (
+        <>
+          <div className="battle-hp" aria-hidden="true">
+            <div style={{ width: `${pct}%` }} />
+          </div>
+          <span className="battle-hp-label">{Math.max(0, Number(hp) || 0)} / {fighter?.maxHp ?? 0} HP</span>
+        </>
+      )}
+      {fighter?.move && (
+        <span className="battle-move">
+          {fighter.move}{fighter.effect ? ` · ${fighter.effect}` : ''}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function LiveArena({
+  title,
+  subtitle,
+  waiting = false,
+  player,
+  playerHp,
+  playerArt,
+  enemy,
+  enemyHp,
+  enemyArt,
+  fx = null,
+  animKey = 0,
+  callout = null,
+  onSkip = null,
+}) {
+  const label = burstLabel(fx);
+  return (
+    <div className={`battle-live ${waiting ? 'is-waiting' : 'is-replaying'}`} role="status" aria-live="polite">
+      <div className="battle-live-head">
+        <div>
+          <span className="label">{title}</span>
+          <h3>{subtitle}</h3>
+        </div>
+        {onSkip && (
+          <button type="button" className="btn btn-ink btn-sm" onClick={onSkip}>
+            Skip animation
+          </button>
+        )}
       </div>
-      <span className="battle-hp-label">{Math.max(0, Number(hp) || 0)} / {fighter?.maxHp ?? 0} HP</span>
-      <span className="battle-move">
-        {fighter?.move}{fighter?.effect ? ` · ${fighter.effect}` : ''}
-      </span>
+      <div className="battle-versus">
+        <FighterCard
+          fighter={player}
+          hp={playerHp}
+          art={playerArt}
+          fx={fx}
+          animKey={animKey}
+          side="player"
+          showHp={!waiting}
+        />
+        <div className="battle-vs-wrap">
+          <span className="battle-vs">VS</span>
+          {waiting && <span className="battle-spark" aria-hidden="true">✦</span>}
+          {label && (
+            <span key={animKey} className={`battle-burst is-${fx.kind}${fx.crit ? ' is-crit' : ''}`}>
+              {label}
+            </span>
+          )}
+        </div>
+        <FighterCard
+          fighter={enemy}
+          hp={enemyHp}
+          art={enemyArt}
+          fx={fx}
+          animKey={animKey}
+          side="enemy"
+          showHp={!waiting}
+        />
+      </div>
+      {callout && (
+        <p key={animKey} className={`battle-callout ${waiting ? 'is-waiting' : ''}`}>{callout}</p>
+      )}
     </div>
   );
 }
@@ -111,6 +221,7 @@ export default function Battle({
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
   const [retrying, setRetrying] = useState(false);
+  const [replay, setReplay] = useState(null);
   const [clock, setClock] = useState(() => Date.now());
 
   useEffect(() => {
@@ -164,6 +275,39 @@ export default function Battle({
     return () => clearInterval(timer);
   }, [result, progress, mode, onReloadProgress, retrying]);
 
+  // Play the fight log back as a short animation: hits, crits, heals and
+  // HP drops show on the two fighters before the full result appears.
+  useEffect(() => {
+    if (!replay || replay.done) return undefined;
+    const log = replay.log;
+    if (replay.index + 1 >= log.length) {
+      const timer = setTimeout(() => {
+        setReplay((prev) => (prev ? { ...prev, done: true, line: null, fx: null } : prev));
+      }, 650);
+      return () => clearTimeout(timer);
+    }
+    const delay = replay.index < 0 ? 550 : replay.stepMs;
+    const timer = setTimeout(() => {
+      setReplay((prev) => {
+        if (!prev || prev.done) return prev;
+        const nextIndex = prev.index + 1;
+        const entry = prev.log[nextIndex];
+        if (!entry) return { ...prev, done: true, line: null, fx: null };
+        return {
+          ...prev,
+          index: nextIndex,
+          tick: prev.tick + 1,
+          playerHp: Number.isFinite(entry.playerHp) ? entry.playerHp : prev.playerHp,
+          enemyHp: Number.isFinite(entry.enemyHp) ? entry.enemyHp : prev.enemyHp,
+          line: String(entry.text || ''),
+          fx: battleFxFor(entry),
+          round: Number(entry.round) || prev.round,
+        };
+      });
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [replay]);
+
   const selected = owned.find((token) => token.id === selectedId) || null;
   const entry = selected ? progress?.[selected.id] : null;
   const xp = Math.max(
@@ -205,6 +349,30 @@ export default function Battle({
     }
   };
 
+  const startReplay = (data) => {
+    const log = Array.isArray(data?.log) ? data.log : [];
+    if (!log.length || reduceMotion()) {
+      setReplay(null);
+      return;
+    }
+    setReplay({
+      log,
+      index: -1,
+      tick: 0,
+      playerHp: Number(data.player?.maxHp) || 0,
+      enemyHp: Number(data.enemy?.maxHp) || 0,
+      line: null,
+      fx: null,
+      round: 0,
+      done: false,
+      stepMs: Math.min(560, Math.max(220, 5200 / log.length)),
+    });
+  };
+
+  const skipReplay = () => {
+    setReplay((prev) => (prev ? { ...prev, done: true, line: null, fx: null } : prev));
+  };
+
   const fight = async () => {
     if (!selected || busy || onCooldown) return;
     if (mode === 'real' && !address) {
@@ -213,6 +381,7 @@ export default function Battle({
     }
     setBusy(true);
     setError(null);
+    setReplay(null);
     try {
       const payload = {
         mode,
@@ -222,9 +391,11 @@ export default function Battle({
       if (mode === 'real') payload.address = address;
       const data = await postJson('/api/battle/fight', payload);
       setResult(data);
+      startReplay(data);
       if (data?.progress) onProgress?.(selected.id, data.progress);
       if (data?.seedReward?.amount > 0) onSeedsReward?.(data.seedReward);
     } catch (err) {
+      setReplay(null);
       setError(err.message || 'The battle could not finish. Please try again.');
       if (err.code === 'BATTLE_COOLDOWN') onReloadProgress?.(mode);
     } finally {
@@ -281,6 +452,7 @@ export default function Battle({
                   onClick={() => {
                     setSelectedId(token.id);
                     setResult(null);
+                    setReplay(null);
                     setError(null);
                   }}
                 >
@@ -360,9 +532,37 @@ export default function Battle({
             </div>
           )}
 
+          {busy && selected && (
+            <LiveArena
+              title="Battle in progress"
+              subtitle="Fighting the AI rival"
+              waiting
+              player={{ pal: selected.pal, level: info.level, strain: selected.strain, move: selected.move }}
+              playerArt={selected.image || selected.thumb}
+              callout="Running the fight. This can take a moment."
+            />
+          )}
+
           {error && <div className="notice notice-error battle-notice" role="alert">{error}</div>}
 
-          {result && (
+          {result && !busy && replay && !replay.done && (
+            <LiveArena
+              title="Battle in progress"
+              subtitle={replay.round ? `Round ${replay.round}` : 'Get ready'}
+              player={result.player}
+              playerHp={replay.playerHp}
+              playerArt={tokens[result.player.tokenId - 1]?.image}
+              enemy={result.enemy}
+              enemyHp={replay.enemyHp}
+              enemyArt={tokens[result.enemy.tokenId - 1]?.image}
+              fx={replay.fx}
+              animKey={replay.tick}
+              callout={replay.line || 'The pals step into the arena.'}
+              onSkip={skipReplay}
+            />
+          )}
+
+          {result && !busy && !(replay && !replay.done) && (
             <div className={`battle-result ${result.won ? 'is-win' : 'is-loss'}`} role="status">
               <div className="battle-result-head">
                 <div>
@@ -387,12 +587,14 @@ export default function Battle({
                   fighter={result.player}
                   hp={result.finalHp?.player}
                   art={tokens[result.player.tokenId - 1]?.image}
+                  side="player"
                 />
                 <span className="battle-vs">VS</span>
                 <FighterCard
                   fighter={result.enemy}
                   hp={result.finalHp?.enemy}
                   art={tokens[result.enemy.tokenId - 1]?.image}
+                  side="enemy"
                 />
               </div>
 
