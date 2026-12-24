@@ -937,7 +937,7 @@ function PalPod({
                     <strong>Toke Pal #{pad(lastMinted.token)} is yours</strong>
                     <span>
                       ASA #{lastMinted.assetId} ·{' '}
-                      <a href={`${config.network.explorerBase}/asset/${lastMinted.assetId}`} target="_blank" rel="noreferrer">
+                      <a href={`${config.network.explorerBase}/asset/${lastMinted.assetId}/`} target="_blank" rel="noreferrer">
                         View on explorer <ArrowIcon size={11} />
                       </a>
                     </span>
@@ -1714,17 +1714,17 @@ function PalModal({
               <dl className="record-list">
                 <div>
                   <dt>Asset ID</dt>
-                  <dd><a href={`${explorer}/asset/${record.assetId}`} target="_blank" rel="noreferrer">ASA #{record.assetId} <ArrowIcon size={11} /></a></dd>
+                  <dd><a href={`${explorer}/asset/${record.assetId}/`} target="_blank" rel="noreferrer">ASA #{record.assetId} <ArrowIcon size={11} /></a></dd>
                 </div>
                 <div>
                   <dt>Transaction</dt>
-                  <dd><a href={`${explorer}/transaction/${record.txId}`} target="_blank" rel="noreferrer">{shortAddress(record.txId, 8, 6)} <ArrowIcon size={11} /></a></dd>
+                  <dd><a href={`${explorer}/tx/${record.txId}/`} target="_blank" rel="noreferrer">{shortAddress(record.txId, 8, 6)} <ArrowIcon size={11} /></a></dd>
                 </div>
                 <div>
                   <dt>Owner</dt>
                   <dd>
                     {holder ? (
-                      <a href={`${explorer}/account/${holder}`} target="_blank" rel="noreferrer" title={holder}>
+                      <a href={`${explorer}/address/${holder}/`} target="_blank" rel="noreferrer" title={holder}>
                         {shortAddress(holder, 6, 6)} <ArrowIcon size={11} />
                       </a>
                     ) : (
@@ -1849,7 +1849,7 @@ function SeedProfile({ config, address, connecting, profile, claim, pending = 0,
                 {config.network.explorerBase && (
                   <a
                     className="seed-profile-link"
-                    href={`${config.network.explorerBase}/account/${address}`}
+                    href={`${config.network.explorerBase}/address/${address}/`}
                     target="_blank"
                     rel="noreferrer"
                   >
@@ -3478,11 +3478,11 @@ export default function App() {
           <div className="toast-copy">
             <span>{toast.message}</span>
             {toast.record?.txId ? (
-              <a href={`${config.network.explorerBase}/transaction/${toast.record.txId}`} target="_blank" rel="noreferrer">
+              <a href={`${config.network.explorerBase}/tx/${toast.record.txId}/`} target="_blank" rel="noreferrer">
                 View transaction <ArrowIcon size={11} />
               </a>
             ) : toast.record?.assetId ? (
-              <a href={`${config.network.explorerBase}/asset/${toast.record.assetId}`} target="_blank" rel="noreferrer">
+              <a href={`${config.network.explorerBase}/asset/${toast.record.assetId}/`} target="_blank" rel="noreferrer">
                 View on explorer <ArrowIcon size={11} />
               </a>
             ) : null}

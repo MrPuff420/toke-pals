@@ -457,7 +457,7 @@ export default function Royal({
                         <span className="royal-row-wallet">
                           {explorer ? (
                             <a
-                              href={`${explorer}/account/${entry.address}`}
+                              href={`${explorer}/address/${entry.address}/`}
                               target="_blank"
                               rel="noreferrer"
                               title={entry.address}

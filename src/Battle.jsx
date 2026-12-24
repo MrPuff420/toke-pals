@@ -183,7 +183,7 @@ function ChainStatus({ chain, config, onRetry = null, retrying = false }) {
       <div className="battle-chain is-confirmed">
         <span>NFT metadata updated on chain.</span>
         {chain.txId && explorer && (
-          <a href={`${explorer}/transaction/${chain.txId}`} target="_blank" rel="noreferrer">
+          <a href={`${explorer}/tx/${chain.txId}/`} target="_blank" rel="noreferrer">
             View transaction →
           </a>
         )}
@@ -207,7 +207,7 @@ function ChainStatus({ chain, config, onRetry = null, retrying = false }) {
       <div className="battle-chain is-pending">
         <span>Battle saved. Waiting for the network to confirm the NFT update.</span>
         {chain.txId && explorer && (
-          <a href={`${explorer}/transaction/${chain.txId}`} target="_blank" rel="noreferrer">
+          <a href={`${explorer}/tx/${chain.txId}/`} target="_blank" rel="noreferrer">
             View transaction →
           </a>
         )}

@@ -692,7 +692,7 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
   const treasury = accountFromMnemonic(config.treasuryMnemonic);
   const notifier = createDiscordNotifier({
     webhookUrl: config.discordWebhookUrl,
-    baseUrl: config.publicBaseUrl,
+    explorerBase: config.network.explorerBase,
   });
   const minter = createMinter({
     store,

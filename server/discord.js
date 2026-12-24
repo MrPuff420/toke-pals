@@ -56,6 +56,7 @@ function tokenTitle(token, tokenId) {
 export function createDiscordNotifier({
   webhookUrl = '',
   baseUrl = '',
+  explorerBase = '',
   fetchImpl = fetch,
   now = () => Date.now(),
   log = console,
@@ -75,6 +76,14 @@ export function createDiscordNotifier({
 
   function imageLink(tokenId) {
     return `${base()}/a/${Number(tokenId)}.png`;
+  }
+
+  /** Pera Explorer page for one ASA. */
+  function assetLink(assetId) {
+    const id = String(assetId || '').trim();
+    const root = String(explorerBase || '').trim().replace(/\/+$/, '');
+    if (!root || !/^\d+$/.test(id)) return null;
+    return `${root}/asset/${id}/`;
   }
 
   function postedMap(state) {
@@ -164,10 +173,7 @@ export function createDiscordNotifier({
     const tokenId = Number(record?.token ?? token?.id);
     if (!enabled || !token || !tokenId) return false;
     const left = Math.max(0, Number(total) - Number(sold));
-    const image =
-      typeof record?.imageUrl === 'string' && /^https?:\/\//.test(record.imageUrl)
-        ? record.imageUrl
-        : imageLink(tokenId);
+    const assetPage = assetLink(record?.assetId);
     return queuePost(
       state,
       `adopt:${tokenId}`,
@@ -175,14 +181,14 @@ export function createDiscordNotifier({
         embed({
           title: `Just adopted: ${tokenTitle(token, tokenId)}`,
           description: `${token.pal} · ${token.strain} · ${token.finish} finish`,
-          url: playLink(),
+          url: assetPage || playLink(),
           color: COLORS.adopted,
           fields: [
             { name: 'Price', value: `${algoText(record?.priceMicroAlgos)} ALGO` },
             { name: 'Adopted', value: `${sold} of ${total}` },
             { name: left > 0 ? 'Left' : 'Status', value: left > 0 ? String(left) : 'Sold out' },
           ],
-          image,
+          image: imageLink(tokenId),
         })
       )
     );

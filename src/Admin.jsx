@@ -244,7 +244,7 @@ export default function AdminPanel({ config }) {
                     treasury?.address ? (
                       explorer ? (
                         <a
-                          href={`${explorer}/account/${treasury.address}`}
+                          href={`${explorer}/address/${treasury.address}/`}
                           target="_blank"
                           rel="noreferrer"
                           title={treasury.address}

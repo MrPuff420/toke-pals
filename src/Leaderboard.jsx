@@ -34,7 +34,7 @@ function HolderLine({ holder, explorer, address }) {
     <span className="leader-holder">
       Holder:{' '}
       {explorer ? (
-        <a href={`${explorer}/account/${holder}`} target="_blank" rel="noreferrer" title={holder}>
+        <a href={`${explorer}/address/${holder}/`} target="_blank" rel="noreferrer" title={holder}>
           {shortAddress(holder)}
         </a>
       ) : (
@@ -179,7 +179,7 @@ export default function Leaderboard({ tokens = [], config = null, address = null
                             <b title={wallet.address}>{label}</b>
                           ) : (
                             <a
-                              href={`${explorer}/account/${wallet.address}`}
+                              href={`${explorer}/address/${wallet.address}/`}
                               target="_blank"
                               rel="noreferrer"
                               title={wallet.address}
