@@ -30,7 +30,7 @@ export const NETWORKS = {
     ],
     explorerBase: 'https://lora.algokit.io/testnet',
     faucetUrl: 'https://bank.testnet.algorand.network/',
-    seedAssetId: 781825618,
+    seedAssetId: 781911512,
   },
   mainnet: {
     key: 'mainnet',
@@ -170,7 +170,7 @@ export function loadConfig(env = process.env) {
     salePriceMicroAlgos: parsePrice(env.SALE_PRICE_MICRO_ALGOS),
     // Seed token: 1 game seed = 1 seed token. A withdrawal needs at least
     // seedClaimThreshold unclaimed seeds. Default asset per network:
-    // TestNet 781825618, MainNet 1262355871.
+    // TestNet 781911512, MainNet 1262355871.
     seedAssetId: parsePositiveInt(env.SEED_ASSET_ID, base.seedAssetId, 'SEED_ASSET_ID'),
     seedClaimThreshold: parsePositiveInt(env.SEED_CLAIM_THRESHOLD, 1000, 'SEED_CLAIM_THRESHOLD'),
     // Seed reports per wallet: a burst, then a steady refill per minute.

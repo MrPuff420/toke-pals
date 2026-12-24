@@ -147,7 +147,7 @@ try {
   assert.equal(configRes.json.network.key, 'testnet');
   assert.equal(configRes.json.mintCostMicroAlgos, String(PRICE));
   assert.equal(configRes.json.requiredSpendableMicroAlgos, String(PRICE + 100000 + 2000));
-  assert.deepEqual(configRes.json.seeds, { assetId: '781825618', threshold: 1000 });
+  assert.deepEqual(configRes.json.seeds, { assetId: '781911512', threshold: 1000 });
   const initialSale = configRes.json.sale;
   assert.equal(initialSale.sold, 0);
   assert.equal(initialSale.total, 420);
@@ -235,7 +235,7 @@ try {
   assert.equal(emptyProfile.json.address, buyer);
   assert.equal(emptyProfile.json.seeds, 0);
   assert.equal(emptyProfile.json.threshold, 1000);
-  assert.equal(emptyProfile.json.assetId, '781825618');
+  assert.equal(emptyProfile.json.assetId, '781911512');
   assert.equal(emptyProfile.json.claimable, 0);
   assert.equal(emptyProfile.json.canClaim, false);
   assert.equal(emptyProfile.json.nextThreshold, 1000);
@@ -285,18 +285,18 @@ try {
   const pending = new Map();
   let stubChainFail = false;
   let nextAsset = 800000n;
-  let stubAsset = { exists: true, decimals: 2, name: 'Harvest Seeds testnet', unitName: 'HSed' };
+  let stubAsset = { exists: true, decimals: 2, name: 'Hsed test 2', unitName: 'Hsed' };
   const stubHoldings = new Map();
   const stubAlgod = {
     getAssetByID: (assetId) => ({
       do: async () => {
-        if (!stubAsset.exists || String(assetId) !== '781825618') {
+        if (!stubAsset.exists || String(assetId) !== '781911512') {
           const err = new Error('asset does not exist');
           err.status = 404;
           throw err;
         }
         return {
-          index: 781825618,
+          index: 781911512,
           params: { decimals: stubAsset.decimals, name: stubAsset.name, unitName: stubAsset.unitName },
         };
       },
@@ -492,7 +492,7 @@ try {
     algod: stubAlgod,
     network: config.network,
     treasury,
-    assetId: 781825618,
+    assetId: 781911512,
     threshold: 10,
     rateBurst: 1000,
     ratePerMinute: 1000,
@@ -501,17 +501,17 @@ try {
   const holder = buyer;
   const claimOther = algosdk.generateAccount();
   stubHoldings.clear();
-  stubAsset = { exists: true, decimals: 2, name: 'Harvest Seeds testnet', unitName: 'HSed' };
+  stubAsset = { exists: true, decimals: 2, name: 'Hsed test 2', unitName: 'Hsed' };
   const seedProfile0 = await seeds.profileFor(holder);
   assert.equal(seedProfile0.seeds, 0);
   assert.equal(seedProfile0.threshold, 10);
   assert.equal(seedProfile0.claimable, 0);
   assert.equal(seedProfile0.canClaim, false);
   assert.equal(seedProfile0.nextThreshold, 10);
-  assert.equal(seedProfile0.seed.assetId, '781825618');
+  assert.equal(seedProfile0.seed.assetId, '781911512');
   assert.equal(seedProfile0.seed.exists, true);
   assert.equal(seedProfile0.seed.decimals, 2);
-  assert.equal(seedProfile0.seed.unitName, 'HSed');
+  assert.equal(seedProfile0.seed.unitName, 'Hsed');
   assert.equal(seedProfile0.seed.ready, true);
   await assert.rejects(() => seeds.prepareClaim({ address: holder }), (err) => err.code === 'NOTHING_TO_CLAIM');
   await seeds.addSeeds(holder, 6);
@@ -532,7 +532,7 @@ try {
   // The treasury must hold the seed token; a first withdrawal needs an opt-in.
   stubHoldings.set(treasury.address, []);
   await assert.rejects(() => seeds.prepareClaim({ address: holder }), (err) => err.code === 'SEED_TREASURY_EMPTY');
-  stubHoldings.set(treasury.address, [{ assetId: 781825618n, amount: 5000n }]);
+  stubHoldings.set(treasury.address, [{ assetId: 781911512n, amount: 5000n }]);
   const claimPrep = await seeds.prepareClaim({ address: holder });
   assert.equal(claimPrep.amount, 12, 'withdraws every unclaimed seed, 1 for 1');
   assert.equal(claimPrep.amountBase, '1200', '12 tokens with 2 decimals is 1200 base units');
@@ -551,7 +551,7 @@ try {
   assert.equal(claimOptIn.sender.toString(), holder);
   assert.equal(claimOptIn.assetTransfer.receiver.toString(), holder);
   assert.equal(claimOptIn.assetTransfer.amount, 0n);
-  assert.equal(claimOptIn.assetTransfer.assetIndex, 781825618n);
+  assert.equal(claimOptIn.assetTransfer.assetIndex, 781911512n);
   const claimAttempt = seedStore.state.seedAttempts[claimPrep.claimId];
   const claimTransfer = algosdk.decodeUnsignedTransaction(
     new Uint8Array(Buffer.from(claimAttempt.transferTxn, 'base64'))
@@ -560,7 +560,7 @@ try {
   assert.equal(claimTransfer.sender.toString(), treasury.address);
   assert.equal(claimTransfer.assetTransfer.receiver.toString(), holder);
   assert.equal(claimTransfer.assetTransfer.amount, 1200n);
-  assert.equal(claimTransfer.assetTransfer.assetIndex, 781825618n);
+  assert.equal(claimTransfer.assetTransfer.assetIndex, 781911512n);
   assert.equal(
     Buffer.from(claimOptIn.group).toString('base64'),
     Buffer.from(claimTransfer.group).toString('base64'),
@@ -595,7 +595,7 @@ try {
     txnId: claimSent.ids[1],
     address: treasury.address,
   });
-  assert.equal(claimResult.claim.assetId, '781825618');
+  assert.equal(claimResult.claim.assetId, '781911512');
   assert.equal(claimResult.claim.amount, 12);
   assert.equal(claimResult.claim.txId, claimSeedSigned.txn.txID());
   assert.equal(claimResult.profile.seeds, 12);
@@ -609,7 +609,7 @@ try {
 
   // Holder already opted in: no wallet approval, one treasury transfer is sent.
   await seeds.addSeeds(holder, 10);
-  stubHoldings.set(holder, [{ assetId: 781825618, amount: 10000 }]);
+  stubHoldings.set(holder, [{ assetId: 781911512, amount: 10000 }]);
   const secondPrep = await seeds.prepareClaim({ address: holder });
   assert.equal(secondPrep.amount, 10);
   assert.equal(secondPrep.amountBase, '1000');
@@ -644,7 +644,7 @@ try {
   assert.equal(noAssetProfile.seed.exists, false);
   assert.equal(noAssetProfile.seed.ready, false);
   assert.equal(noAssetProfile.seed.reason, 'SEED_ASSET_MISSING');
-  stubAsset = { exists: true, decimals: 2, name: 'Harvest Seeds testnet', unitName: 'HSed' };
+  stubAsset = { exists: true, decimals: 2, name: 'Hsed test 2', unitName: 'Hsed' };
 
   // Rate limit: a wallet gets a burst, then a slow refill. Reaching 100 seeds
   // for a withdrawal takes minutes even for a script.
@@ -655,7 +655,7 @@ try {
     algod: stubAlgod,
     network: config.network,
     treasury,
-    assetId: 781825618,
+    assetId: 781911512,
     threshold: 10,
     rateBurst: 15,
     ratePerMinute: 25,
@@ -694,7 +694,7 @@ try {
     algod: stubAlgod,
     network: config.network,
     treasury,
-    assetId: 781825618,
+    assetId: 781911512,
     threshold: 10,
     now: () => defaultNow,
   });
@@ -1546,7 +1546,7 @@ try {
     algod: stubAlgod,
     network: config.network,
     treasury,
-    assetId: 781825618,
+    assetId: 781911512,
     threshold: 1000,
   });
   let battleNow = 1_800_000_000_000;
@@ -2318,7 +2318,7 @@ try {
     algod: stubAlgod,
     network: config.network,
     treasury,
-    assetId: 781825618,
+    assetId: 781911512,
     threshold: 1000,
   });
   let royalNow = Date.UTC(2026, 11, 23, 12, 0, 0);

@@ -1467,7 +1467,7 @@ function SeedProfile({ config, address, connecting, profile, claim, pending = 0,
   const seedSettings = config.seeds || {};
   const data = profile.address === address ? profile.data : null;
   const loading = profile.address === address && profile.loading;
-  const assetId = String(data?.assetId || seedSettings.assetId || '781825618');
+  const assetId = String(data?.assetId || seedSettings.assetId || '781911512');
   const threshold = Math.max(1, Number(data?.threshold || seedSettings.threshold || 1000));
   const seeds = Math.max(0, Math.floor(Number(data?.seeds) || 0));
   const claimable = Math.max(0, Math.floor(Number(data?.claimable) || 0));
@@ -2159,7 +2159,7 @@ export default function App() {
       const count = Number(result.claim?.amount) || 1;
       showToast(
         'success',
-        `Withdrew ${count} seed token${count === 1 ? '' : 's'} (ASA #${result.claim?.assetId || '781825618'}).`,
+        `Withdrew ${count} seed token${count === 1 ? '' : 's'} (ASA #${result.claim?.assetId || '781911512'}).`,
         { record: { txId: result.claim?.txId, assetId: result.claim?.assetId } }
       );
     } catch (err) {

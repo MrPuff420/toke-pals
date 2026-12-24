@@ -37,7 +37,7 @@ export function createSeedKeeper({
   algod,
   network,
   treasury = null,
-  assetId = 781825618,
+  assetId = 781911512,
   threshold = 1000,
   rateBurst = 10,
   ratePerMinute = 15,
