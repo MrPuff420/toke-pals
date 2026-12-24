@@ -154,7 +154,7 @@ function writeSeedPending(map) {
 
 /** Recompute the seed profile numbers after a local seed count change (1 seed = 1 token). */
 function applySeedTotal(data, seeds) {
-  const threshold = Math.max(1, Number(data.threshold) || 100);
+  const threshold = Math.max(1, Number(data.threshold) || 1000);
   const total = Math.max(0, Math.floor(Number(seeds) || 0));
   const claimed = Math.max(0, Math.floor(Number(data.claimed) || 0));
   const claimable = Math.max(0, total - claimed);
@@ -1465,7 +1465,7 @@ function SeedProfile({ config, address, connecting, profile, claim, pending = 0,
   const data = profile.address === address ? profile.data : null;
   const loading = profile.address === address && profile.loading;
   const assetId = String(data?.assetId || seedSettings.assetId || '781825618');
-  const threshold = Math.max(1, Number(data?.threshold || seedSettings.threshold || 100));
+  const threshold = Math.max(1, Number(data?.threshold || seedSettings.threshold || 1000));
   const seeds = Math.max(0, Math.floor(Number(data?.seeds) || 0));
   const claimable = Math.max(0, Math.floor(Number(data?.claimable) || 0));
   const claimed = Math.max(0, Math.floor(Number(data?.claimed) || 0));
@@ -1950,7 +1950,7 @@ export default function App() {
         if (prev.address !== targetAddress) return prev;
         const base = prev.data || {
           address: targetAddress,
-          threshold: config?.seeds?.threshold || 100,
+          threshold: config?.seeds?.threshold || 1000,
           claimed: 0,
           seed: null,
         };
@@ -2047,7 +2047,7 @@ export default function App() {
         data: applySeedTotal(
           {
             address,
-            threshold: config?.seeds?.threshold || 100,
+            threshold: config?.seeds?.threshold || 1000,
             claimed: 0,
             seed: null,
           },
@@ -2092,7 +2092,7 @@ export default function App() {
           if (prev.address !== address) return prev;
           const base = prev.data || {
             address,
-            threshold: config?.seeds?.threshold || 100,
+            threshold: config?.seeds?.threshold || 1000,
             claimed: 0,
             seed: null,
           };

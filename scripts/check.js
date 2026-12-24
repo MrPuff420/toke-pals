@@ -145,7 +145,7 @@ try {
   assert.equal(configRes.json.network.key, 'testnet');
   assert.equal(configRes.json.mintCostMicroAlgos, String(PRICE));
   assert.equal(configRes.json.requiredSpendableMicroAlgos, String(PRICE + 100000 + 2000));
-  assert.deepEqual(configRes.json.seeds, { assetId: '781825618', threshold: 100 });
+  assert.deepEqual(configRes.json.seeds, { assetId: '781825618', threshold: 1000 });
   const initialSale = configRes.json.sale;
   assert.equal(initialSale.sold, 0);
   assert.equal(initialSale.total, 420);
@@ -232,11 +232,11 @@ try {
   assert.equal(emptyProfile.status, 200, JSON.stringify(emptyProfile.json));
   assert.equal(emptyProfile.json.address, buyer);
   assert.equal(emptyProfile.json.seeds, 0);
-  assert.equal(emptyProfile.json.threshold, 100);
+  assert.equal(emptyProfile.json.threshold, 1000);
   assert.equal(emptyProfile.json.assetId, '781825618');
   assert.equal(emptyProfile.json.claimable, 0);
   assert.equal(emptyProfile.json.canClaim, false);
-  assert.equal(emptyProfile.json.nextThreshold, 100);
+  assert.equal(emptyProfile.json.nextThreshold, 1000);
   assert.equal(typeof emptyProfile.json.seed.ready, 'boolean');
   assert.equal((await call('POST', '/api/profile/not-an-address/seeds', { amount: 3 })).status, 400);
   for (const bad of [0, -2, 1.5, 501, 'ten']) {
@@ -1545,7 +1545,7 @@ try {
     network: config.network,
     treasury,
     assetId: 781825618,
-    threshold: 100,
+    threshold: 1000,
   });
   let battleNow = 1_800_000_000_000;
   const indexerHolders = new Map();

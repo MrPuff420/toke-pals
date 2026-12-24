@@ -17,7 +17,7 @@ services:
       - key: SALE_PRICE_MICRO_ALGOS
         value: "5000000"
       - key: SEED_CLAIM_THRESHOLD
-        value: "100"
+        value: "1000"
       - key: SEED_RATE_BURST
         value: "10"
       - key: SEED_RATE_PER_MINUTE

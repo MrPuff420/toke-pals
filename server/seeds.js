@@ -37,7 +37,7 @@ export function createSeedKeeper({
   network,
   treasury = null,
   assetId = 781825618,
-  threshold = 100,
+  threshold = 1000,
   rateBurst = 10,
   ratePerMinute = 15,
   now = () => Date.now(),

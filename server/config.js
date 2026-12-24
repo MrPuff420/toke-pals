@@ -172,7 +172,7 @@ export function loadConfig(env = process.env) {
     // seedClaimThreshold unclaimed seeds. Default asset per network:
     // TestNet 781825618, MainNet 1262355871.
     seedAssetId: parsePositiveInt(env.SEED_ASSET_ID, base.seedAssetId, 'SEED_ASSET_ID'),
-    seedClaimThreshold: parsePositiveInt(env.SEED_CLAIM_THRESHOLD, 100, 'SEED_CLAIM_THRESHOLD'),
+    seedClaimThreshold: parsePositiveInt(env.SEED_CLAIM_THRESHOLD, 1000, 'SEED_CLAIM_THRESHOLD'),
     // Seed reports per wallet: a burst, then a steady refill per minute.
     seedRateBurst: parsePositiveInt(env.SEED_RATE_BURST, 10, 'SEED_RATE_BURST'),
     seedRatePerMinute: parsePositiveInt(env.SEED_RATE_PER_MINUTE, 15, 'SEED_RATE_PER_MINUTE'),
