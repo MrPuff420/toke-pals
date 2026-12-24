@@ -8,6 +8,7 @@ import StickerBook from './StickerBook.jsx';
 import Leaderboard from './Leaderboard.jsx';
 import CarePanel from './Care.jsx';
 import AdminPanel from './Admin.jsx';
+import FooterLegal from './Legal.jsx';
 import { careRestLabel } from '../shared/care.js';
 import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
 import { bonusPctForLevel, levelForXp, readMastery, writeMastery } from './mastery.js';
@@ -1975,6 +1976,7 @@ function Footer({ config }) {
           Explore TokeLandia, the Algorand meta town ↗
         </a>
       </p>
+      <FooterLegal />
     </footer>
   );
 }

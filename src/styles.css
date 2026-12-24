@@ -1581,6 +1581,70 @@ button {
 }
 .footer-tokelandia a { color: var(--lime); font-weight: 700; text-decoration: none; }
 .footer-tokelandia a:hover { text-decoration: underline; }
+.footer-legal {
+  max-width: 1220px;
+  margin: 10px auto 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #6f6397;
+  font-size: 0.68rem;
+}
+.footer-legal-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #8f82bc;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+.footer-legal-link:hover { color: var(--cream); text-decoration: underline; }
+.footer-legal-link:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 3px; }
+
+/* ---------- legal dialogs ---------- */
+.legal-modal {
+  position: relative;
+  width: min(680px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  padding: 26px 28px 30px;
+  background: var(--cream);
+  color: var(--ink);
+  border: 4px solid var(--ink);
+  border-radius: 22px;
+  box-shadow: 10px 10px 0 var(--shadow);
+}
+.legal-modal h2 {
+  margin: 0;
+  padding-right: 48px;
+  font-family: var(--font-pixel);
+  font-size: 1.05rem;
+  line-height: 1.4;
+}
+.legal-updated {
+  margin: 6px 0 12px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6b5a94;
+}
+.legal-intro { margin: 0 0 16px; font-size: 0.9rem; line-height: 1.55; color: #3d2e60; }
+.legal-section { margin-top: 14px; }
+.legal-section h3 {
+  margin: 0 0 4px;
+  font-family: var(--font-pixel);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: #6b3fb8;
+}
+.legal-section p { margin: 0 0 6px; font-size: 0.88rem; line-height: 1.55; color: #3d2e60; }
+
+@media (max-width: 640px) {
+  .legal-modal { padding: 20px 18px 24px; }
+  .legal-modal h2 { font-size: 0.92rem; }
+}
 
 /* ---------- care (Poke, Treat, Pet) ---------- */
 .care-panel {
