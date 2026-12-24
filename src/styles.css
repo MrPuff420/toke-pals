@@ -120,6 +120,9 @@ button {
 .btn-sm { padding: 8px 13px; font-size: 0.68rem; border-radius: 11px; }
 .btn-block { width: 100%; }
 
+.share-btn { background: var(--yellow); }
+.share-btn.is-copied { background: var(--lime); }
+
 .text-btn {
   background: none;
   border: 0;
@@ -1815,6 +1818,8 @@ button {
   .brand-sub { display: none; }
   .brand-badge { width: 40px; height: 40px; }
   .chip-net { display: none; }
+  .share-btn { padding: 8px 10px; }
+  .share-label { display: none; }
   .modal-info { padding: 20px 18px 22px; }
   .modal { max-height: calc(100vh - 20px); }
   .modal-backdrop { padding: 10px; }

@@ -46,6 +46,7 @@ const SUB_TABS = {
   ],
 };
 const ADMIN_TAB = { key: 'admin', label: 'Admin', hint: 'Collection · games · treasury' };
+const GAME_SHARE_URL = 'https://toke-pals.onrender.com/play';
 const TOP_KEYS = [...TOP_TABS.map((item) => item.key), ADMIN_TAB.key];
 const DEFAULT_SUB = { play: 'select', collect: 'book', info: 'facts' };
 const HASH_ROUTES = {
@@ -376,6 +377,7 @@ function Header({ config, address, connecting, balance, seedTotal, tab, admin = 
   const navTabs = admin ? [...TOP_TABS, ADMIN_TAB] : TOP_TABS;
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const menuRef = useRef(null);
 
   useEffect(() => {
@@ -412,6 +414,32 @@ function Header({ config, address, connecting, balance, seedTotal, tab, admin = 
     }
   };
 
+  const copyGameLink = async () => {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(GAME_SHARE_URL);
+      ok = true;
+    } catch {
+      // Fall back for browsers that block the clipboard API.
+      try {
+        const area = document.createElement('textarea');
+        area.value = GAME_SHARE_URL;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(area);
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) return;
+    setLinkCopied(true);
+    setTimeout(() => setLinkCopied(false), 1800);
+  };
+
   return (
     <header className="topbar">
       <div className="topbar-inner">
@@ -446,6 +474,25 @@ function Header({ config, address, connecting, balance, seedTotal, tab, admin = 
           <span className="chip chip-net" title={`Connected to Algorand ${config.network.label}`}>
             <span className="dot" /> {config.network.label}
           </span>
+
+          <button
+            type="button"
+            className={`btn btn-sm share-btn ${linkCopied ? 'is-copied' : ''}`}
+            onClick={copyGameLink}
+            title="Copy the game link to share with its preview image"
+            aria-label={linkCopied ? 'Game link copied' : 'Copy game link'}
+          >
+            {linkCopied ? (
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">
+                <path fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" d="M5 12.5l4.5 4.5L19 7.5" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">
+                <path fill="currentColor" d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11A2.99 2.99 0 0 0 18 8a3 3 0 1 0-3-3c0 .24.04.47.09.7L8.05 9.74A2.99 2.99 0 0 0 6 9a3 3 0 1 0 2.01 5.24l7.13 4.16c-.05.21-.08.43-.08.65A2.92 2.92 0 1 0 18 16.08z" />
+              </svg>
+            )}
+            <span className="share-label">{linkCopied ? 'Copied' : 'Share'}</span>
+          </button>
 
           {address ? (
             <div className="wallet-wrap" ref={menuRef}>
