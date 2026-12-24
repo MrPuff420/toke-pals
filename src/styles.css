@@ -3279,6 +3279,12 @@ button {
   font-size: 1.2rem;
   line-height: 1.2;
 }
+.battle-live-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .battle-vs-wrap {
   position: relative;
   display: grid;
@@ -3421,6 +3427,8 @@ button {
   .battle-fighter img { width: 96px; height: 96px; }
   .battle-rival-hidden { width: 96px; height: 96px; font-size: 1.6rem; }
   .battle-live { padding: 12px; }
+  .battle-live-actions { width: 100%; }
+  .battle-live-actions .btn { flex: 1 1 auto; }
   .battle-vs-wrap { min-height: 64px; }
   .battle-gain { text-align: left; }
   .battle-result-actions .btn { width: 100%; }

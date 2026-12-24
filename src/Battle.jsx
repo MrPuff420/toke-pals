@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BATTLE_COOLDOWN_MINUTES, MASTERY_MAX, battleWinSeedsForLevel, levelForXp, restLabel } from './mastery.js';
+import { playSound, unlockSound, readSoundSetting, writeSoundSetting, subscribeSoundSetting } from './sound.js';
 
 const pad = (n) => String(n).padStart(3, '0');
 
@@ -48,6 +49,13 @@ function burstLabel(fx) {
   if (fx.kind === 'heal') return 'HEAL';
   if (fx.kind === 'down') return 'DOWN!';
   return fx.crit ? 'CRIT!' : 'HIT!';
+}
+
+function playBattleSound(fx) {
+  if (!fx || fx.kind === 'system') return;
+  if (fx.kind === 'heal') playSound('battle-heal');
+  else if (fx.kind === 'down') playSound('battle-down');
+  else playSound(fx.crit ? 'battle-crit' : 'battle-hit');
 }
 
 function FighterCard({ fighter, hp, art, fx = null, animKey = 0, side = 'player', showHp = true }) {
@@ -100,6 +108,8 @@ function LiveArena({
   animKey = 0,
   callout = null,
   onSkip = null,
+  soundOn = true,
+  onToggleSound = null,
 }) {
   const label = burstLabel(fx);
   return (
@@ -109,11 +119,24 @@ function LiveArena({
           <span className="label">{title}</span>
           <h3>{subtitle}</h3>
         </div>
-        {onSkip && (
-          <button type="button" className="btn btn-ink btn-sm" onClick={onSkip}>
-            Skip animation
-          </button>
-        )}
+        <div className="battle-live-actions">
+          {onToggleSound && (
+            <button
+              type="button"
+              className="btn btn-ink btn-sm battle-sound"
+              onClick={onToggleSound}
+              aria-pressed={soundOn}
+              title="Turn battle sounds on or off"
+            >
+              {soundOn ? 'Sound on' : 'Sound off'}
+            </button>
+          )}
+          {onSkip && (
+            <button type="button" className="btn btn-ink btn-sm" onClick={onSkip}>
+              Skip animation
+            </button>
+          )}
+        </div>
       </div>
       <div className="battle-versus">
         <FighterCard
@@ -222,7 +245,12 @@ export default function Battle({
   const [result, setResult] = useState(null);
   const [retrying, setRetrying] = useState(false);
   const [replay, setReplay] = useState(null);
+  const [soundOn, setSoundOnState] = useState(readSoundSetting);
   const [clock, setClock] = useState(() => Date.now());
+
+  // The sound switch follows the player's saved setting on this device and
+  // stays in step with the Sticker Flick sound button.
+  useEffect(() => subscribeSoundSetting((next) => setSoundOnState(next)), []);
 
   useEffect(() => {
     const isCooling = (at) => owned.some((token) => {
@@ -288,11 +316,16 @@ export default function Battle({
     }
     const delay = replay.index < 0 ? 550 : replay.stepMs;
     const timer = setTimeout(() => {
+      const nextIndex = replay.index + 1;
+      const entry = replay.log[nextIndex];
+      if (!entry) {
+        setReplay((prev) => (prev ? { ...prev, done: true, line: null, fx: null } : prev));
+        return;
+      }
+      const fx = battleFxFor(entry);
+      if (readSoundSetting()) playBattleSound(fx);
       setReplay((prev) => {
         if (!prev || prev.done) return prev;
-        const nextIndex = prev.index + 1;
-        const entry = prev.log[nextIndex];
-        if (!entry) return { ...prev, done: true, line: null, fx: null };
         return {
           ...prev,
           index: nextIndex,
@@ -300,7 +333,7 @@ export default function Battle({
           playerHp: Number.isFinite(entry.playerHp) ? entry.playerHp : prev.playerHp,
           enemyHp: Number.isFinite(entry.enemyHp) ? entry.enemyHp : prev.enemyHp,
           line: String(entry.text || ''),
-          fx: battleFxFor(entry),
+          fx,
           round: Number(entry.round) || prev.round,
         };
       });
@@ -373,12 +406,24 @@ export default function Battle({
     setReplay((prev) => (prev ? { ...prev, done: true, line: null, fx: null } : prev));
   };
 
+  const toggleSound = (event) => {
+    event?.stopPropagation?.();
+    const next = !soundOn;
+    setSoundOnState(next);
+    writeSoundSetting(next);
+    if (next) {
+      unlockSound();
+      playSound('seed', 1);
+    }
+  };
+
   const fight = async () => {
     if (!selected || busy || onCooldown) return;
     if (mode === 'real' && !address) {
       onConnect?.();
       return;
     }
+    unlockSound();
     setBusy(true);
     setError(null);
     setReplay(null);
@@ -540,6 +585,8 @@ export default function Battle({
               player={{ pal: selected.pal, level: info.level, strain: selected.strain, move: selected.move }}
               playerArt={selected.image || selected.thumb}
               callout="Running the fight. This can take a moment."
+              soundOn={soundOn}
+              onToggleSound={toggleSound}
             />
           )}
 
@@ -559,6 +606,8 @@ export default function Battle({
               animKey={replay.tick}
               callout={replay.line || 'The pals step into the arena.'}
               onSkip={skipReplay}
+              soundOn={soundOn}
+              onToggleSound={toggleSound}
             />
           )}
 

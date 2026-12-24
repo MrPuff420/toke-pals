@@ -5,7 +5,7 @@ import {
   stepPal, twistForStrain,
 } from './flickPhysics.js';
 import { COOLDOWN_HOURS, LEVEL_COOLDOWN_MS, LEVELS_PER_COOLDOWN, STICKER_FLING_LIVES, bonusPctForLevel, holoCooldownMs, levelForXp, restLabel, xpForStage } from './mastery.js';
-import { playSound, unlockSound } from './sound.js';
+import { playSound, unlockSound, readSoundSetting, writeSoundSetting, subscribeSoundSetting } from './sound.js';
 
 /**
  * Sticker Flick: twelve stages, two in each hangout (Couch Fort, Arcade
@@ -39,7 +39,6 @@ import { playSound, unlockSound } from './sound.js';
 
 const PAL_H = 100;
 const BEST_KEY = 'toke-sticker-flick-best';
-const SOUND_KEY = 'toke-sticker-flick-sound';
 const REST_KEY = 'toke-sticker-flick-rest';
 const RUN_KEY = 'toke-sticker-flick-run';
 const SPARK_COLOURS = ['#c6f25a', '#ffd35c', '#ff9ec4', '#fff6e3'];
@@ -107,19 +106,11 @@ function writeBest(value) {
 }
 
 function readSoundOn() {
-  try {
-    return localStorage.getItem(SOUND_KEY) !== 'off';
-  } catch {
-    return true;
-  }
+  return readSoundSetting();
 }
 
 function writeSoundOn(on) {
-  try {
-    localStorage.setItem(SOUND_KEY, on ? 'on' : 'off');
-  } catch {
-    /* storage may be unavailable */
-  }
+  writeSoundSetting(on);
 }
 
 function readRest() {
@@ -2074,6 +2065,9 @@ export default function StickerFlick({
   useEffect(() => {
     if (gameRef.current) gameRef.current.soundOn = soundOn;
   }, [soundOn]);
+
+  // Follow sound changes made in the battle panel on this device.
+  useEffect(() => subscribeSoundSetting((next) => setSoundOn(next)), []);
 
   const toLogical = (event) => {
     const g = gameRef.current;

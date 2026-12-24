@@ -1,7 +1,44 @@
 /**
- * Tiny synth sound effects for Sticker Flick. No audio files are needed.
- * Each effect is a short shaped tone; failures stay silent.
+ * Tiny synth sound effects for Sticker Flick and AI battles. No audio files are
+ * needed. Each effect is a short shaped tone; failures stay silent.
  */
+const SOUND_KEY = 'toke-sticker-flick-sound';
+const SOUND_EVENT = 'toke-sound-change';
+
+/** The sound switch is shared by Sticker Flick and AI battles on this device. */
+export function readSoundSetting() {
+  try {
+    return localStorage.getItem(SOUND_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function writeSoundSetting(on) {
+  try {
+    localStorage.setItem(SOUND_KEY, on ? 'on' : 'off');
+  } catch {
+    /* storage may be unavailable */
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent(SOUND_EVENT, { detail: { on: Boolean(on) } }));
+    } catch {
+      /* events are optional */
+    }
+  }
+}
+
+export function subscribeSoundSetting(listener) {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (event) => {
+    const on = typeof event.detail?.on === 'boolean' ? event.detail.on : readSoundSetting();
+    listener(on);
+  };
+  window.addEventListener(SOUND_EVENT, handler);
+  return () => window.removeEventListener(SOUND_EVENT, handler);
+}
+
 let audio = null;
 
 function ensure() {
@@ -92,6 +129,24 @@ export function playSound(name, arg = 0) {
         break;
       case 'fail':
         [330, 262, 196].forEach((f, i) => tone(ctx, { from: f, dur: 0.18, type: 'triangle', gain: 0.07, at: i * 0.11 }));
+        break;
+      // Quiet AI battle sounds: a soft thump, a sharper crit, a rising heal
+      // chime and a low knock-out fall.
+      case 'battle-hit':
+        tone(ctx, { from: 210, to: 95, dur: 0.12, type: 'triangle', gain: 0.045 });
+        tone(ctx, { from: 480, to: 240, dur: 0.05, type: 'square', gain: 0.012 });
+        break;
+      case 'battle-crit':
+        tone(ctx, { from: 640, to: 150, dur: 0.16, type: 'triangle', gain: 0.055 });
+        tone(ctx, { from: 980, to: 460, dur: 0.09, type: 'square', gain: 0.018, at: 0.01 });
+        tone(ctx, { from: 130, to: 60, dur: 0.2, type: 'sine', gain: 0.045, at: 0.02 });
+        break;
+      case 'battle-heal':
+        [523, 659, 784].forEach((f, i) => tone(ctx, { from: f, dur: 0.13, type: 'sine', gain: 0.035, at: i * 0.05 }));
+        break;
+      case 'battle-down':
+        tone(ctx, { from: 320, to: 70, dur: 0.3, type: 'triangle', gain: 0.055 });
+        tone(ctx, { from: 160, to: 55, dur: 0.36, type: 'sine', gain: 0.04, at: 0.05 });
         break;
       default:
         break;
