@@ -13,7 +13,7 @@ import { bonusPctForLevel, levelForXp } from './mastery.js';
 const pad = (n) => String(n).padStart(3, '0');
 
 export default function StickerBook({ tokens, ownedIds = [], heldIds = [], mastery = {}, progress = {}, onSelect }) {
-  const [status, setStatus] = useState('all');
+  const [status, setStatus] = useState('owned');
   const [hangoutFilter, setHangoutFilter] = useState('all');
   const ownedSet = useMemo(() => new Set(ownedIds || []), [ownedIds]);
   const heldSet = useMemo(() => new Set(heldIds || []), [heldIds]);
@@ -164,67 +164,6 @@ export default function StickerBook({ tokens, ownedIds = [], heldIds = [], maste
         </div>
       </div>
 
-      <div className="book-sets">
-        <div className="set-panel">
-          <div className="set-panel-head">
-            <span className="label">Gold stickers · 7 cards each</span>
-            <span className="set-panel-note">
-              All 7 strains of one pal in one hangout. Any card from a gold set gets +2 points per
-              seed in play.
-            </span>
-          </div>
-          <div className="gold-grid">
-            {goldList.map((s) => (
-              <div
-                key={s.key}
-                className={`gold-cell ${s.complete ? 'is-gold' : ''}`}
-                title={`${s.pal} in ${s.hangout}: ${s.owned} of ${s.total} strains`}
-              >
-                <strong>{s.pal}</strong>
-                <span>{s.hangout}</span>
-                <em>{s.complete ? '★ GOLD' : `${s.owned}/${s.total}`}</em>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="set-panel">
-          <div className="set-panel-head">
-            <span className="label">Big badges</span>
-            <span className="set-panel-note">Own a whole line to earn the big badge.</span>
-          </div>
-          <div className="badge-cols">
-            <div className="badge-col">
-              <span className="label">Gold Pal · 42 cards</span>
-              {palList.map((b) => (
-                <div key={b.slug} className={`badge-row ${b.complete ? 'is-gold' : ''}`}>
-                  <span>{b.name}</span>
-                  <em>{b.complete ? '★ GOLD' : `${b.owned}/${b.total}`}</em>
-                </div>
-              ))}
-            </div>
-            <div className="badge-col">
-              <span className="label">Gold Strain · 60 cards</span>
-              {strainList.map((b) => (
-                <div key={b.name} className={`badge-row ${b.complete ? 'is-gold' : ''}`}>
-                  <span><i style={{ backgroundColor: b.hex }} aria-hidden="true" />{b.name}</span>
-                  <em>{b.complete ? '★ GOLD' : `${b.owned}/${b.total}`}</em>
-                </div>
-              ))}
-            </div>
-            <div className="badge-col">
-              <span className="label">Gold Hangout · 70 cards</span>
-              {hangoutList.map((b) => (
-                <div key={b.slug} className={`badge-row ${b.complete ? 'is-gold' : ''}`}>
-                  <span><i style={{ backgroundColor: b.hex }} aria-hidden="true" />{b.name}</span>
-                  <em>{b.complete ? '★ GOLD' : `${b.owned}/${b.total}`}</em>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-
       <div className="book-tools">
         <div className="tabs" role="tablist" aria-label="Filter book by status">
           {filters.map((item) => (
@@ -352,6 +291,67 @@ export default function StickerBook({ tokens, ownedIds = [], heldIds = [], maste
       <p className="book-foot">
         Tap any slot to open the card. Owned cards show their Mastery level. Showing {visible.length} of {total} slots.
       </p>
+
+      <div className="book-sets">
+        <div className="set-panel">
+          <div className="set-panel-head">
+            <span className="label">Gold stickers · 7 cards each</span>
+            <span className="set-panel-note">
+              All 7 strains of one pal in one hangout. Any card from a gold set gets +2 points per
+              seed in play.
+            </span>
+          </div>
+          <div className="gold-grid">
+            {goldList.map((s) => (
+              <div
+                key={s.key}
+                className={`gold-cell ${s.complete ? 'is-gold' : ''}`}
+                title={`${s.pal} in ${s.hangout}: ${s.owned} of ${s.total} strains`}
+              >
+                <strong>{s.pal}</strong>
+                <span>{s.hangout}</span>
+                <em>{s.complete ? '★ GOLD' : `${s.owned}/${s.total}`}</em>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="set-panel">
+          <div className="set-panel-head">
+            <span className="label">Big badges</span>
+            <span className="set-panel-note">Own a whole line to earn the big badge.</span>
+          </div>
+          <div className="badge-cols">
+            <div className="badge-col">
+              <span className="label">Gold Pal · 42 cards</span>
+              {palList.map((b) => (
+                <div key={b.slug} className={`badge-row ${b.complete ? 'is-gold' : ''}`}>
+                  <span>{b.name}</span>
+                  <em>{b.complete ? '★ GOLD' : `${b.owned}/${b.total}`}</em>
+                </div>
+              ))}
+            </div>
+            <div className="badge-col">
+              <span className="label">Gold Strain · 60 cards</span>
+              {strainList.map((b) => (
+                <div key={b.name} className={`badge-row ${b.complete ? 'is-gold' : ''}`}>
+                  <span><i style={{ backgroundColor: b.hex }} aria-hidden="true" />{b.name}</span>
+                  <em>{b.complete ? '★ GOLD' : `${b.owned}/${b.total}`}</em>
+                </div>
+              ))}
+            </div>
+            <div className="badge-col">
+              <span className="label">Gold Hangout · 70 cards</span>
+              {hangoutList.map((b) => (
+                <div key={b.slug} className={`badge-row ${b.complete ? 'is-gold' : ''}`}>
+                  <span><i style={{ backgroundColor: b.hex }} aria-hidden="true" />{b.name}</span>
+                  <em>{b.complete ? '★ GOLD' : `${b.owned}/${b.total}`}</em>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
   );
 }
