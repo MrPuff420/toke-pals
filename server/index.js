@@ -309,6 +309,18 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     );
   });
 
+  // ----- weekly Battle Royal -----
+  app.get('/api/royal', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await battles.royalState({ address: req.query.address }));
+  });
+
+  app.post('/api/royal/enter', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const body = req.body || {};
+    res.json(await battles.enterRoyal({ address: body.address, tokenId: body.tokenId }));
+  });
+
   // ----- wallet seed profile and seed token withdrawals -----
   app.get('/api/profile/:address', async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -475,7 +487,7 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv
 if (isMain) {
   loadDotEnvIfPresent();
   const runtime = await buildRuntime();
-  const { config, app, store, minter, treasury, collection } = runtime;
+  const { config, app, store, minter, treasury, collection, battles } = runtime;
   app.listen(config.port, '0.0.0.0', () => {
     console.log(`Toke Pals minter running at http://localhost:${config.port}`);
     console.log(`Network: ${config.network.label} (${config.network.algodServer})`);
@@ -489,5 +501,11 @@ if (isMain) {
     console.log(
       `Ledger: ${store.remote ? 'online (Upstash)' : config.dataFile}`
     );
+  });
+  // Finish any Royal week that locked while the server was asleep.
+  battles.finalizeRoyal().catch((err) => {
+    if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
+      console.warn('[royal] startup finalize failed:', err?.message || err);
+    }
   });
 }

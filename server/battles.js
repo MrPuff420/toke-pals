@@ -23,6 +23,8 @@ import {
   STICKER_FLING_LIVES,
 } from '../shared/mastery.js';
 import { HOLES } from '../src/flickPhysics.js';
+import { ROYAL_MIN_ENTRIES, ROYAL_PRIZES, royalWeekInfo } from '../shared/royal.js';
+import { royalRngFor, simulateRoyal } from './royal.js';
 
 export { BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL, battleWinSeedsForLevel };
 
@@ -372,6 +374,7 @@ export function createBattleManager({
   indexer = null,
   now = () => Date.now(),
   rng = () => crypto.randomInt(0, 1_000_000) / 1_000_000,
+  royalRng = null,
   chainRetryDelays = CHAIN_RETRY_DELAYS_MS,
 }) {
   const chainQueues = new Map();
@@ -1194,5 +1197,374 @@ export function createBattleManager({
     };
   }
 
-  return { progressFor, addXp, fight, saveRun, reportRunLost, retryChain, leaderboard, holderForToken };
+  // ----- Weekly Battle Royal -----
+  let royalRun = null;
+
+  function ensureRoyal() {
+    store.state.royal ||= {};
+    store.state.royal.weeks ||= {};
+  }
+
+  async function royalWeekSnapshot(weekKey) {
+    return store.withLock(async () => {
+      ensureRoyal();
+      const week = store.state.royal.weeks[weekKey];
+      if (!week || week.result) return null;
+      const entries = Object.values(week.entries || {}).map((entry) => ({ ...entry }));
+      const levels = {};
+      for (const entry of entries) {
+        const xp = whole(store.state.progress?.[String(entry.tokenId)]?.xp);
+        levels[entry.address] = levelForXp(xp).level;
+      }
+      return {
+        week: { weekKey, startAt: whole(week.startAt), lockAt: whole(week.lockAt) },
+        entries,
+        levels,
+      };
+    });
+  }
+
+  /** Drop entries whose wallet no longer holds its chosen card on chain. */
+  async function filterRoyalEntries(entries) {
+    const eligible = [];
+    const assets = store.state.assets || {};
+    for (let i = 0; i < entries.length; i += 8) {
+      const chunk = entries.slice(i, i + 8);
+      const checked = await Promise.all(
+        chunk.map(async (entry) => {
+          const tokenId = Number(entry.tokenId);
+          const token = Number.isInteger(tokenId) ? collection.getToken(tokenId) : null;
+          const asset = assets[String(entry.tokenId)];
+          if (!token || !asset?.assetId) return null;
+          const held = await getAccountAssetBalance(algod, entry.address, asset.assetId);
+          return held.optedIn && held.amount >= 1n ? entry : null;
+        })
+      );
+      for (const entry of checked) if (entry) eligible.push(entry);
+    }
+    return eligible;
+  }
+
+  async function finalizeOneRoyalWeek(weekKey) {
+    const snapshot = await royalWeekSnapshot(weekKey);
+    if (!snapshot) return false;
+    const eligible = await filterRoyalEntries(snapshot.entries);
+    let result;
+    if (eligible.length < ROYAL_MIN_ENTRIES) {
+      result = {
+        weekKey,
+        resolvedAt: new Date(now()).toISOString(),
+        entryCount: eligible.length,
+        void: true,
+        reason: eligible.length === 0 ? 'NO_ENTRIES' : 'NOT_ENOUGH_ENTRIES',
+        roundsPlayed: 0,
+        standings: [],
+        payouts: [],
+      };
+    } else {
+      const fighters = eligible
+        .map((entry) => {
+          const token = collection.getToken(Number(entry.tokenId));
+          return {
+            ...buildBattleFighter(token, snapshot.levels[entry.address] || 1),
+            address: entry.address,
+          };
+        })
+        .sort((a, b) => a.tokenId - b.tokenId || String(a.address).localeCompare(String(b.address)));
+      const rng = typeof royalRng === 'function' ? royalRng(weekKey) : royalRngFor(weekKey);
+      const { standings, roundsPlayed } = simulateRoyal(fighters, rng);
+      const payouts = [];
+      const topStandings = standings.slice(0, 10).map((row) => {
+        const prize = row.place <= ROYAL_PRIZES.length ? ROYAL_PRIZES[row.place - 1] : 0;
+        if (prize > 0) {
+          payouts.push({
+            place: row.place,
+            address: row.address,
+            amount: prize,
+            prizeId: `${weekKey}:${row.place}:${row.address}`,
+            paid: false,
+            paidAt: null,
+            error: null,
+          });
+        }
+        return {
+          place: row.place,
+          address: row.address,
+          tokenId: row.tokenId,
+          pal: row.pal,
+          name: row.name,
+          level: row.level,
+          prize,
+          hpLeftPct: row.hpLeftPct,
+          damageDealt: row.damageDealt,
+          roundsSurvived: row.roundsSurvived,
+        };
+      });
+      result = {
+        weekKey,
+        resolvedAt: new Date(now()).toISOString(),
+        entryCount: eligible.length,
+        void: false,
+        reason: null,
+        roundsPlayed,
+        standings: topStandings,
+        payouts,
+      };
+    }
+
+    await store.withLock(async () => {
+      ensureRoyal();
+      const week = store.state.royal.weeks[weekKey];
+      if (!week || week.result) return;
+      week.result = result;
+      week.entries = {};
+      week.resolvedAt = result.resolvedAt;
+      week.startAt = snapshot.week.startAt;
+      week.lockAt = snapshot.week.lockAt;
+      const resolvedKeys = Object.keys(store.state.royal.weeks)
+        .filter((key) => store.state.royal.weeks[key]?.result)
+        .sort();
+      while (resolvedKeys.length > 52) delete store.state.royal.weeks[resolvedKeys.shift()];
+      await store.save();
+    });
+    return true;
+  }
+
+  /** Pay any unpaid Royal prizes. Each prize id pays only once. */
+  async function settleRoyalPayouts() {
+    const pending = await store.withLock(() => {
+      ensureRoyal();
+      const list = [];
+      for (const [weekKey, week] of Object.entries(store.state.royal.weeks)) {
+        const payouts = Array.isArray(week?.result?.payouts) ? week.result.payouts : [];
+        payouts.forEach((payout, index) => {
+          if (!payout.paid) {
+            list.push({
+              weekKey,
+              index,
+              address: payout.address,
+              amount: payout.amount,
+              prizeId: payout.prizeId,
+            });
+          }
+        });
+      }
+      return list;
+    });
+    if (!pending.length) return;
+    if (!seeds) {
+      await store.withLock(async () => {
+        ensureRoyal();
+        for (const item of pending) {
+          const payout = store.state.royal.weeks?.[item.weekKey]?.result?.payouts?.[item.index];
+          if (payout && !payout.paid) payout.error = 'Seed payouts are not set up.';
+        }
+        await store.save();
+      }).catch(() => {});
+      return;
+    }
+    for (const item of pending) {
+      try {
+        await seeds.awardPrize(item.address, item.amount, item.prizeId);
+        await store.withLock(async () => {
+          const payout = store.state.royal?.weeks?.[item.weekKey]?.result?.payouts?.[item.index];
+          if (payout && !payout.paid) {
+            payout.paid = true;
+            payout.paidAt = new Date(now()).toISOString();
+            payout.error = null;
+            await store.save();
+          }
+        });
+      } catch (err) {
+        await store.withLock(async () => {
+          ensureRoyal();
+          const payout = store.state.royal.weeks?.[item.weekKey]?.result?.payouts?.[item.index];
+          if (payout && !payout.paid) {
+            payout.error = err instanceof AppError ? err.message : 'Prize payment is waiting to retry.';
+            await store.save();
+          }
+        }).catch(() => {});
+      }
+    }
+  }
+
+  /** Finish every locked week and retry any unpaid prizes. Safe to call often. */
+  async function finalizeRoyal() {
+    if (royalRun) return royalRun;
+    const run = async () => {
+      const at = now();
+      let due = [];
+      await store.withLock(() => {
+        ensureRoyal();
+        due = Object.entries(store.state.royal.weeks)
+          .filter(
+            ([, week]) =>
+              week &&
+              !week.result &&
+              week.entries &&
+              Object.keys(week.entries).length > 0 &&
+              whole(week.lockAt) > 0 &&
+              whole(week.lockAt) <= at
+          )
+          .map(([weekKey]) => weekKey)
+          .sort();
+        return undefined;
+      });
+      for (const weekKey of due) {
+        try {
+          await finalizeOneRoyalWeek(weekKey);
+        } catch (err) {
+          if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
+            console.warn('[royal] week', weekKey, 'finalize failed:', err?.message || err);
+          }
+        }
+      }
+      await settleRoyalPayouts();
+    };
+    royalRun = run().finally(() => {
+      royalRun = null;
+    });
+    return royalRun;
+  }
+
+  function publicRoyalHistory() {
+    return Object.values(store.state.royal?.weeks || {})
+      .filter((week) => week?.result)
+      .sort((a, b) => whole(b.startAt) - whole(a.startAt))
+      .slice(0, 8)
+      .map((week) => ({
+        weekKey: week.weekKey || '',
+        startAt: new Date(whole(week.startAt)).toISOString(),
+        lockAt: new Date(whole(week.lockAt)).toISOString(),
+        resolvedAt: week.result.resolvedAt || null,
+        entryCount: whole(week.result.entryCount),
+        void: Boolean(week.result.void),
+        reason: week.result.reason || null,
+        roundsPlayed: whole(week.result.roundsPlayed),
+        standings: (week.result.standings || []).map((row) => ({
+          place: whole(row.place),
+          address: row.address,
+          tokenId: whole(row.tokenId),
+          pal: row.pal,
+          name: row.name,
+          level: whole(row.level, 1),
+          prize: whole(row.prize),
+          hpLeftPct: whole(row.hpLeftPct),
+          damageDealt: whole(row.damageDealt),
+          roundsSurvived: whole(row.roundsSurvived),
+        })),
+        payouts: (week.result.payouts || []).map((payout) => ({
+          place: whole(payout.place),
+          address: payout.address,
+          amount: whole(payout.amount),
+          paid: Boolean(payout.paid),
+          paidAt: payout.paidAt || null,
+        })),
+      }));
+  }
+
+  async function royalState({ address = null } = {}) {
+    await finalizeRoyal();
+    const nowMs = now();
+    const info = royalWeekInfo(nowMs);
+    const viewer = String(address || '').trim();
+    const data = await store.withLock(async () => {
+      ensureRoyal();
+      const week = store.state.royal.weeks[info.key];
+      const entries = [];
+      for (const entry of Object.values(week?.entries || {})) {
+        const tokenId = Number(entry.tokenId);
+        const token = Number.isInteger(tokenId) ? collection.getToken(tokenId) : null;
+        if (!token) continue;
+        const level = levelForXp(whole(store.state.progress?.[String(tokenId)]?.xp)).level;
+        entries.push({
+          address: entry.address,
+          tokenId,
+          pal: token.pal,
+          name: token.name,
+          holo: Boolean(token.holo),
+          level,
+          enteredAt: entry.enteredAt || null,
+          updatedAt: entry.updatedAt || null,
+        });
+      }
+      entries.sort(
+        (a, b) =>
+          String(a.enteredAt || '').localeCompare(String(b.enteredAt || '')) ||
+          String(a.address || '').localeCompare(String(b.address || ''))
+      );
+      return {
+        weekKey: info.key,
+        startAt: new Date(info.startAt).toISOString(),
+        lockAt: new Date(info.lockAt).toISOString(),
+        open: info.open,
+        prizes: [...ROYAL_PRIZES],
+        minEntries: ROYAL_MIN_ENTRIES,
+        entryCount: entries.length,
+        entries,
+        history: publicRoyalHistory(),
+      };
+    });
+    const myEntry = viewer ? data.entries.find((entry) => entry.address === viewer) || null : null;
+    return { ...data, myEntry };
+  }
+
+  async function enterRoyal({ address, tokenId: rawTokenId }) {
+    const tokenId = parseTokenId(rawTokenId);
+    const owner = String(address || '').trim();
+    const info = royalWeekInfo(now());
+    if (!info.open) {
+      throw new AppError(
+        409,
+        "This week's Royal is locked. Entries open again on Monday at 00:00 UTC.",
+        'ROYAL_LOCKED'
+      );
+    }
+    await validateOwnership(tokenId, owner);
+    await store.withLock(async () => {
+      ensureRoyal();
+      const at = now();
+      const current = royalWeekInfo(at);
+      const iso = new Date(at).toISOString();
+      const week = store.state.royal.weeks[current.key] || {
+        weekKey: current.key,
+        startAt: current.startAt,
+        lockAt: current.lockAt,
+        createdAt: iso,
+        entries: {},
+      };
+      if (!week.entries || typeof week.entries !== 'object') week.entries = {};
+      if (week.result) {
+        throw new AppError(
+          409,
+          "This week's Royal is locked. Entries open again on Monday at 00:00 UTC.",
+          'ROYAL_LOCKED'
+        );
+      }
+      const existing = week.entries[owner];
+      week.entries[owner] = {
+        address: owner,
+        tokenId,
+        enteredAt: existing?.enteredAt || iso,
+        updatedAt: iso,
+      };
+      store.state.royal.weeks[current.key] = week;
+      await store.save();
+    });
+    return royalState({ address: owner });
+  }
+
+  return {
+    progressFor,
+    addXp,
+    fight,
+    saveRun,
+    reportRunLost,
+    retryChain,
+    leaderboard,
+    holderForToken,
+    royalState,
+    enterRoyal,
+    finalizeRoyal,
+  };
 }

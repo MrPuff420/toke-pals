@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import algosdk from 'algosdk';
 import { AppError } from './errors.js';
+import { ROYAL_MAX_PRIZE } from '../shared/royal.js';
 import {
   buildSeedClaimGroup,
   clearAccountCache,
@@ -49,6 +50,7 @@ export function createSeedKeeper({
   function ensureMaps() {
     store.state.profiles ||= {};
     store.state.seedAttempts ||= {};
+    store.state.seedAwards ||= {};
   }
 
   function profileEntry(address) {
@@ -257,6 +259,69 @@ export function createSeedKeeper({
         requested: amount,
         limited: false,
         retryAfterSeconds: 0,
+        ...summary(entry),
+      };
+    });
+  }
+
+  /**
+   * Pay one server-resolved prize such as a Weekly Royal place. Prize ids make
+   * the payout idempotent: a retry never adds the seeds a second time. Unlike
+   * addSeeds and awardSeeds, this allows a prize larger than 500 seeds.
+   */
+  async function awardPrize(rawAddress, rawAmount, rawPrizeId) {
+    const address = String(rawAddress || '').trim();
+    if (!isValidAddress(address)) {
+      throw new AppError(400, 'That is not a valid Algorand address.', 'BAD_ADDRESS');
+    }
+    const amount = Number(rawAmount);
+    if (!Number.isInteger(amount) || amount <= 0 || amount > ROYAL_MAX_PRIZE) {
+      throw new AppError(
+        400,
+        `A Royal prize must be a whole number from 1 to ${ROYAL_MAX_PRIZE} seeds.`,
+        'BAD_PRIZE_AMOUNT'
+      );
+    }
+    const prizeId = String(rawPrizeId || '').trim();
+    if (!prizeId || prizeId.length > 160) {
+      throw new AppError(400, 'A Royal prize needs a prize id.', 'BAD_PRIZE_ID');
+    }
+    return store.withLock(async () => {
+      if (cleanup()) await store.save();
+      ensureMaps();
+      const existing = store.state.seedAwards[prizeId];
+      if (existing) {
+        if (existing.address !== address || Number(existing.amount) !== amount) {
+          throw new AppError(409, 'This prize was already paid to another entry.', 'PRIZE_CONFLICT');
+        }
+        return {
+          address,
+          assetId: seedAssetId,
+          accepted: 0,
+          requested: amount,
+          limited: false,
+          retryAfterSeconds: 0,
+          duplicate: true,
+          ...summary(profileEntry(address)),
+        };
+      }
+      const entry = profileEntry(address);
+      entry.seeds += amount;
+      store.state.seedAwards[prizeId] = {
+        prizeId,
+        address,
+        amount,
+        at: new Date(now()).toISOString(),
+      };
+      await store.save();
+      return {
+        address,
+        assetId: seedAssetId,
+        accepted: amount,
+        requested: amount,
+        limited: false,
+        retryAfterSeconds: 0,
+        duplicate: false,
         ...summary(entry),
       };
     });
@@ -553,6 +618,7 @@ export function createSeedKeeper({
     profileFor,
     addSeeds,
     awardSeeds,
+    awardPrize,
     prepareClaim,
     submitClaim,
     cancelClaim,

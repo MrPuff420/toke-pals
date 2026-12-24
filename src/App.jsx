@@ -3,6 +3,7 @@ import { PeraWalletConnect } from '@perawallet/connect';
 import algosdk from 'algosdk';
 import StickerFlick from './StickerFlick.jsx';
 import Battle from './Battle.jsx';
+import Royal from './Royal.jsx';
 import StickerBook from './StickerBook.jsx';
 import Leaderboard from './Leaderboard.jsx';
 import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
@@ -19,7 +20,7 @@ import './styles.css';
 const PAGE_SIZE = 24;
 const TOP_TABS = [
   { key: 'adopt', label: 'Adopt', hint: 'Get a pal · play the pod' },
-  { key: 'play', label: 'Play', hint: 'Sticker Flick · AI Battle' },
+  { key: 'play', label: 'Play', hint: 'Sticker Flick · AI Battle · Royal' },
   { key: 'leaders', label: 'Leaders', hint: 'Top cards · wallet holders' },
   { key: 'collect', label: 'Collect', hint: 'Sticker Book · Pal-dex' },
   { key: 'info', label: 'Info', hint: 'Facts · Rules · Perks' },
@@ -29,6 +30,7 @@ const SUB_TABS = {
     { key: 'select', label: 'Games' },
     { key: 'game', label: 'Sticker Flick' },
     { key: 'battle', label: 'Battle' },
+    { key: 'royal', label: 'Royal' },
   ],
   collect: [
     { key: 'book', label: 'Book' },
@@ -51,6 +53,7 @@ const HASH_ROUTES = {
   info: { tab: 'info', sub: null },
   game: { tab: 'play', sub: 'game' },
   battle: { tab: 'play', sub: 'battle' },
+  royal: { tab: 'play', sub: 'royal' },
   book: { tab: 'collect', sub: 'book' },
   paldex: { tab: 'collect', sub: 'paldex' },
   facts: { tab: 'info', sub: 'facts' },
@@ -2666,8 +2669,9 @@ export default function App() {
                   <span className="kicker">Choose a game</span>
                   <h2 id="play-select-title">Pick your game.</h2>
                   <p className="section-lead">
-                    Play Sticker Flick to clear stages and level your cards, or take a card into an AI
-                    battle to win HSED. Choose one to start.
+                    Play Sticker Flick to clear stages and level your cards, take a card into an AI
+                    battle to win HSED, or enter your best card in the free Weekly Royal. Choose one
+                    to start.
                   </p>
                 </div>
                 <div className="play-options">
@@ -2737,6 +2741,39 @@ export default function App() {
                       <span className="play-option-cta">Open AI Battle →</span>
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    className="play-option play-option-battle play-option-royal"
+                    onClick={() => selectTab('royal')}
+                  >
+                    <span className="play-option-art">
+                      <img
+                        className="play-option-seed"
+                        src="/game/seed.png"
+                        alt=""
+                        width="120"
+                        height="120"
+                        draggable="false"
+                      />
+                      <img
+                        className="play-option-pal"
+                        src="/game/pals/puff-cloud.png"
+                        alt=""
+                        width="132"
+                        height="132"
+                        draggable="false"
+                      />
+                    </span>
+                    <span className="play-option-body">
+                      <span className="play-option-tag">Free weekly · Top 5 HSED</span>
+                      <strong>Weekly Royal</strong>
+                      <span className="play-option-desc">
+                        Enter one card for free. Every Monday the arena runs one Battle Royal. The top
+                        5 cards win HSED seeds.
+                      </span>
+                      <span className="play-option-cta">Open Weekly Royal →</span>
+                    </span>
+                  </button>
                 </div>
                 {ownedIds.length === 0 && (
                   <p className="play-select-note">
@@ -2790,6 +2827,25 @@ export default function App() {
                 onProgress={applyProgressEntry}
                 onSeedsReward={handleBattleSeeds}
                 onReloadProgress={loadProgress}
+              />
+            </div>
+            <div
+              id="panel-royal"
+              className="hub-panel hub-subpanel"
+              role="tabpanel"
+              aria-labelledby="subtab-royal"
+              hidden={subTabs.play !== 'royal'}
+            >
+              <Royal
+                tokens={tokens}
+                ownedIds={ownedIds}
+                progress={progress}
+                mastery={mastery}
+                address={address}
+                connecting={connecting}
+                config={config}
+                onConnect={handleConnect}
+                onAdopt={() => selectTab('adopt')}
               />
             </div>
           </div>

@@ -10,7 +10,9 @@ const EMPTY_STATE = () => ({
   attempts: {},
   profiles: {},
   seedAttempts: {},
+  seedAwards: {},
   progress: {},
+  royal: { weeks: {} },
 });
 
 function repairState(raw) {
@@ -27,7 +29,10 @@ function repairState(raw) {
   state.attempts ||= {};
   state.profiles ||= {};
   state.seedAttempts ||= {};
+  state.seedAwards ||= {};
   state.progress ||= {};
+  state.royal ||= { weeks: {} };
+  state.royal.weeks ||= {};
   for (const key of Object.keys(state.attempts)) {
     if (state.attempts[key]?.mode === 'demo') delete state.attempts[key];
   }

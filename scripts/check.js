@@ -23,11 +23,13 @@ import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createBattleManager, buildBattleFighter, simulateBattle } from '../server/battles.js';
+import { royalRngFor, simulateRoyal } from '../server/royal.js';
 import { createStore, createUpstashRemote } from '../server/store.js';
 import { PAL_SLUGS, SIGNATURE_MOVES, signatureMoveFor, stepPal } from '../src/flickPhysics.js';
 import { buildPeraSignRequest } from '../src/peraSign.js';
 import { BATTLE_COOLDOWN_MINUTES, BATTLE_COOLDOWN_MS, BATTLE_WIN_SEEDS_BY_LEVEL, COOLDOWN_HOURS, HOLO_COOLDOWN_FACTOR, LEVELS_PER_COOLDOWN, LEVEL_COOLDOWN_MS, MASTERY_MAX, MASTERY_XP, STICKER_FLING_LIVES, battleWinSeedsForLevel, holoCooldownMs, levelForXp } from '../shared/mastery.js';
 import { salePriceInfo } from '../shared/pricing.js';
+import { ROYAL_MIN_ENTRIES, ROYAL_PRIZES, royalWeekInfo } from '../shared/royal.js';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nugz-check-'));
 const stateFile = path.join(tempDir, 'mints.json');
@@ -2229,6 +2231,234 @@ try {
   assert.equal(cappedIndexer.stats().usedToday, 1);
   pass('indexer holder lookups: cached, spaced, capped under the free daily quota');
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
+
+  // 16. Weekly Battle Royal: UTC weeks, one free entry per wallet, real card
+  // levels, ownership at lock, top 5 seed prizes, and safe once-only payouts.
+  assert.deepEqual([...ROYAL_PRIZES], [10000, 5000, 2500, 1000, 500]);
+  assert.equal(ROYAL_MIN_ENTRIES, 2);
+  const royalMonday = Date.UTC(2026, 11, 21, 0, 0, 0);
+  const royalWeek = royalWeekInfo(royalMonday);
+  assert.equal(royalWeek.key, '2026-12-21');
+  assert.equal(royalWeek.startAt, royalMonday, 'the week starts on Monday 00:00 UTC');
+  assert.equal(royalWeek.lockAt, Date.UTC(2026, 11, 28, 0, 0, 0), 'the week locks next Monday 00:00 UTC');
+  assert.equal(royalWeek.open, true);
+  const royalSunday = royalWeekInfo(Date.UTC(2026, 11, 27, 23, 59, 59, 999));
+  assert.equal(royalSunday.key, '2026-12-21', 'Sunday 23:59 UTC is still the same week');
+  assert.equal(royalSunday.open, true);
+  const royalNextMonday = royalWeekInfo(Date.UTC(2026, 11, 28, 0, 0, 0));
+  assert.equal(royalNextMonday.key, '2026-12-28', 'Monday 00:00 UTC opens the next week');
+  assert.equal(royalNextMonday.open, true);
+
+  const strongRoyal = {
+    address: 'STRONG', tokenId: 1, name: 'Strong', pal: 'Strong Pal', level: 5,
+    maxHp: 100, attack: 30, defense: 10, speed: 10, crit: 0, pierce: 0, heal: 0,
+  };
+  const weakRoyal = {
+    address: 'WEAK', tokenId: 2, name: 'Weak', pal: 'Weak Pal', level: 1,
+    maxHp: 40, attack: 5, defense: 2, speed: 5, crit: 0, pierce: 0, heal: 0,
+  };
+  const royalSim = simulateRoyal([weakRoyal, strongRoyal], () => 0.5);
+  assert.equal(royalSim.standings[0].address, 'STRONG', 'the stronger card wins the test fight');
+  assert.equal(royalSim.standings[1].place, 2);
+  const seededOne = simulateRoyal([weakRoyal, strongRoyal], royalRngFor('2026-12-21'));
+  const seededTwo = simulateRoyal([weakRoyal, strongRoyal], royalRngFor('2026-12-21'));
+  assert.deepEqual(
+    seededOne.standings.map((row) => row.address),
+    seededTwo.standings.map((row) => row.address),
+    'the same week key gives the same Royal result'
+  );
+
+  const royalStore = await createStore(path.join(tempDir, 'royal.json'));
+  for (const id of [1, 2, 3, 4, 5, 6]) {
+    royalStore.state.assets[String(id)] = {
+      token: id,
+      assetId: String(910000 + id),
+      metadataBase: PUBLIC,
+      assetUrl: `${PUBLIC}/a/${id}.png#i`,
+    };
+  }
+  const royalAsset = (token) => Number(910000 + token);
+  const royalWallets = [0, 1, 2, 3, 4].map(() => algosdk.generateAccount().addr.toString());
+  stubHoldings.set(royalWallets[0], [{ assetId: royalAsset(1), amount: 1n }]);
+  stubHoldings.set(royalWallets[1], [
+    { assetId: royalAsset(2), amount: 1n },
+    { assetId: royalAsset(5), amount: 1n },
+  ]);
+  stubHoldings.set(royalWallets[2], [{ assetId: royalAsset(3), amount: 1n }]);
+  stubHoldings.set(royalWallets[3], [{ assetId: royalAsset(4), amount: 1n }]);
+  stubHoldings.set(royalWallets[4], [{ assetId: royalAsset(6), amount: 1n }]);
+  royalStore.state.progress['1'] = { xp: 0 };
+  royalStore.state.progress['2'] = { xp: 1000 };
+  royalStore.state.progress['3'] = { xp: 300 };
+  royalStore.state.progress['4'] = { xp: 120 };
+  royalStore.state.progress['5'] = { xp: 0 };
+  royalStore.state.progress['6'] = { xp: 0 };
+  await royalStore.save();
+  const royalSeeds = createSeedKeeper({
+    store: royalStore,
+    algod: stubAlgod,
+    network: config.network,
+    treasury,
+    assetId: 781825618,
+    threshold: 1000,
+  });
+  let royalNow = Date.UTC(2026, 11, 23, 12, 0, 0);
+  const royal = createBattleManager({
+    store: royalStore,
+    collection,
+    algod: stubAlgod,
+    treasury,
+    config: { publicBaseUrl: PUBLIC },
+    network: config.network,
+    seeds: royalSeeds,
+    now: () => royalNow,
+    rng: () => 0.5,
+    royalRng: () => () => 0.5,
+  });
+  const sentBeforeRoyal = sent.length;
+
+  // HTTP routes respond and reject bad input.
+  const royalHttp = await call('GET', '/api/royal');
+  assert.equal(royalHttp.status, 200);
+  assert.deepEqual(royalHttp.json.prizes, [10000, 5000, 2500, 1000, 500]);
+  assert.equal(royalHttp.json.minEntries, 2);
+  assert.equal(royalHttp.json.weekKey, royalWeekInfo(Date.now()).key);
+  assert.equal((await call('POST', '/api/royal/enter', { address: 'not-an-address', tokenId: 1 })).status, 400);
+  assert.equal((await call('POST', '/api/royal/enter', { address: buyer, tokenId: 999 })).json.error.code, 'BAD_TOKEN');
+
+  // Join, change card, and one entry per wallet.
+  const freshRoyal = await royal.royalState({ address: royalWallets[0] });
+  assert.equal(freshRoyal.weekKey, '2026-12-21');
+  assert.equal(freshRoyal.entryCount, 0);
+  assert.equal(freshRoyal.myEntry, null);
+  await assert.rejects(
+    () => royal.enterRoyal({ address: royalWallets[1], tokenId: 1 }),
+    (err) => err.code === 'NOT_OWNER',
+    'a wallet cannot enter a card it does not hold'
+  );
+  const firstRoyalEntry = await royal.enterRoyal({ address: royalWallets[0], tokenId: 1 });
+  assert.equal(firstRoyalEntry.entryCount, 1);
+  assert.equal(firstRoyalEntry.myEntry.tokenId, 1);
+  assert.equal(firstRoyalEntry.myEntry.level, 1);
+  const spareRoyalEntry = await royal.enterRoyal({ address: royalWallets[1], tokenId: 5 });
+  assert.equal(spareRoyalEntry.entryCount, 2);
+  const originalEnteredAt = spareRoyalEntry.myEntry.enteredAt;
+  royalNow += 60_000;
+  const changedRoyalEntry = await royal.enterRoyal({ address: royalWallets[1], tokenId: 2 });
+  assert.equal(changedRoyalEntry.entryCount, 2, 'one entry per wallet when the card changes');
+  assert.equal(changedRoyalEntry.myEntry.tokenId, 2);
+  assert.equal(changedRoyalEntry.myEntry.enteredAt, originalEnteredAt, 'card change keeps the original entry time');
+  assert.equal(changedRoyalEntry.myEntry.level, 5, 'the Royal uses the real card level');
+  await royal.enterRoyal({ address: royalWallets[2], tokenId: 3 });
+  await royal.enterRoyal({ address: royalWallets[3], tokenId: 4 });
+  const fullRoyalWeek = await royal.enterRoyal({ address: royalWallets[4], tokenId: 6 });
+  assert.equal(fullRoyalWeek.entryCount, 5);
+  assert.equal(fullRoyalWeek.entries.length, 5);
+
+  // Lock the week: all 5 places pay once, no NFT writes, no battle rest/XP.
+  royalNow = Date.UTC(2026, 11, 28, 0, 0, 5);
+  const royalAfterLock = await royal.royalState({ address: royalWallets[0] });
+  assert.equal(royalAfterLock.weekKey, '2026-12-28');
+  assert.equal(royalAfterLock.entryCount, 0);
+  const royalWeekOne = royalAfterLock.history.find((week) => week.weekKey === '2026-12-21');
+  assert.ok(royalWeekOne, 'the locked week appears in the Royal history');
+  assert.equal(royalWeekOne.void, false);
+  assert.equal(royalWeekOne.entryCount, 5);
+  assert.equal(royalWeekOne.standings.length, 5);
+  assert.deepEqual(royalWeekOne.standings.map((row) => row.place), [1, 2, 3, 4, 5]);
+  assert.deepEqual(royalWeekOne.standings.map((row) => row.prize), [10000, 5000, 2500, 1000, 500]);
+  assert.deepEqual(royalWeekOne.payouts.map((payout) => payout.amount), [10000, 5000, 2500, 1000, 500]);
+  assert.ok(royalWeekOne.payouts.every((payout) => payout.paid), 'every top 5 prize is paid');
+  for (const payout of royalWeekOne.payouts) {
+    assert.equal(royalStore.state.profiles[payout.address].seeds, payout.amount, `wallet gets ${payout.amount} seeds`);
+  }
+  const winnerAddress = royalWeekOne.standings[0].address;
+  const fifthAddress = royalWeekOne.standings[4].address;
+  assert.equal(royalStore.state.profiles[winnerAddress].seeds, 10000);
+  assert.equal(royalStore.state.profiles[fifthAddress].seeds, 500);
+  assert.equal((await royalSeeds.profileFor(winnerAddress)).canClaim, true, 'first prize can withdraw seeds');
+  assert.equal((await royalSeeds.profileFor(fifthAddress)).canClaim, false, 'fifth prize needs 500 more seeds to withdraw');
+  assert.equal(royalStore.state.royal.weeks['2026-12-21'].entries ? Object.keys(royalStore.state.royal.weeks['2026-12-21'].entries).length : 0, 0, 'resolved week drops its entry list');
+  assert.equal(royalStore.state.progress['2'].xp, 1000, 'the Royal does not change card mastery');
+  assert.equal(royalStore.state.progress['2'].wins, undefined, 'the Royal does not change the battle record');
+  assert.equal(sent.length, sentBeforeRoyal, 'the Royal pays seeds in the ledger and writes no NFT notes');
+  const seedsAfterRoyalWin = Object.fromEntries(
+    royalWeekOne.payouts.map((payout) => [payout.address, royalStore.state.profiles[payout.address].seeds])
+  );
+  await royal.finalizeRoyal();
+  await royal.royalState({ address: royalWallets[0] });
+  for (const payout of royalWeekOne.payouts) {
+    assert.equal(
+      royalStore.state.profiles[payout.address].seeds,
+      seedsAfterRoyalWin[payout.address],
+      'a retry never pays a Royal prize twice'
+    );
+  }
+
+  // Direct prize path: large prizes allowed, idempotent id, safe limits.
+  const prizeTester = algosdk.generateAccount().addr.toString();
+  await assert.rejects(
+    () => royalSeeds.awardPrize(prizeTester, 10001, 'too-big'),
+    (err) => err.code === 'BAD_PRIZE_AMOUNT'
+  );
+  await assert.rejects(
+    () => royalSeeds.awardPrize(prizeTester, 0, 'zero'),
+    (err) => err.code === 'BAD_PRIZE_AMOUNT'
+  );
+  await assert.rejects(
+    () => royalSeeds.awardPrize(prizeTester, 100, ''),
+    (err) => err.code === 'BAD_PRIZE_ID'
+  );
+  await assert.rejects(
+    () => royalSeeds.awardPrize('not-an-address', 100, 'bad-address'),
+    (err) => err.code === 'BAD_ADDRESS'
+  );
+  const paidPrize = await royalSeeds.awardPrize(prizeTester, 10000, 'weekly-test-prize');
+  assert.equal(paidPrize.accepted, 10000);
+  assert.equal(paidPrize.duplicate, false);
+  assert.equal(paidPrize.seeds, 10000);
+  const repeatPrize = await royalSeeds.awardPrize(prizeTester, 10000, 'weekly-test-prize');
+  assert.equal(repeatPrize.duplicate, true);
+  assert.equal(repeatPrize.seeds, 10000, 'same prize id does not pay twice');
+  await assert.rejects(
+    () => royalSeeds.awardPrize(prizeTester, 5000, 'weekly-test-prize'),
+    (err) => err.code === 'PRIZE_CONFLICT'
+  );
+  pass('weekly Battle Royal: UTC week clock, one entry per wallet, real card levels, lock ownership check, free card choice');
+
+  // Week with one entry is void and pays nothing.
+  royalNow = Date.UTC(2026, 11, 28, 12, 0, 0);
+  await royal.enterRoyal({ address: royalWallets[0], tokenId: 1 });
+  const profilesBeforeVoid = JSON.stringify(royalStore.state.profiles);
+  royalNow = Date.UTC(2027, 0, 4, 0, 0, 5);
+  const weekTwoState = await royal.royalState({ address: royalWallets[0] });
+  const royalWeekTwo = weekTwoState.history.find((week) => week.weekKey === '2026-12-28');
+  assert.ok(royalWeekTwo, 'the one-entry week is resolved');
+  assert.equal(royalWeekTwo.entryCount, 1);
+  assert.equal(royalWeekTwo.void, true, 'a week needs at least 2 entries');
+  assert.equal(royalWeekTwo.reason, 'NOT_ENOUGH_ENTRIES');
+  assert.equal(royalWeekTwo.standings.length, 0);
+  assert.equal(royalWeekTwo.payouts.length, 0);
+  assert.equal(JSON.stringify(royalStore.state.profiles), profilesBeforeVoid, 'a void week pays no seeds');
+
+  // A card sold before lock is removed; only the remaining entries fight and win.
+  royalNow = Date.UTC(2027, 0, 4, 12, 0, 0);
+  await royal.enterRoyal({ address: royalWallets[0], tokenId: 1 });
+  await royal.enterRoyal({ address: royalWallets[1], tokenId: 2 });
+  await royal.enterRoyal({ address: royalWallets[2], tokenId: 3 });
+  stubHoldings.set(royalWallets[1], [{ assetId: royalAsset(5), amount: 1n }]);
+  royalNow = Date.UTC(2027, 0, 11, 0, 0, 5);
+  const weekThreeState = await royal.royalState({ address: royalWallets[1] });
+  const royalWeekThree = weekThreeState.history.find((week) => week.weekKey === '2027-01-04');
+  assert.ok(royalWeekThree);
+  assert.equal(royalWeekThree.void, false);
+  assert.equal(royalWeekThree.entryCount, 2, 'entry with a sold card is removed at the lock');
+  assert.ok(!royalWeekThree.standings.some((row) => row.address === royalWallets[1]), 'sold card is not in the result');
+  assert.deepEqual(royalWeekThree.payouts.map((payout) => payout.amount), [10000, 5000]);
+  assert.ok(royalWeekThree.payouts.every((payout) => payout.paid));
+  assert.equal(weekThreeState.myEntry, null, 'the sold card entry is gone');
+  assert.equal(sent.length, sentBeforeRoyal, 'Royal weeks never write NFT notes');
+  pass('weekly Battle Royal prizes: 10k/5k/2.5k/1k/500 seed payouts pay once, retry safely, void under 2 entries');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.
   let quotaHits = 0;
