@@ -7,6 +7,7 @@ import Royal from './Royal.jsx';
 import StickerBook from './StickerBook.jsx';
 import Leaderboard from './Leaderboard.jsx';
 import CarePanel from './Care.jsx';
+import AdminPanel from './Admin.jsx';
 import { careRestLabel } from '../shared/care.js';
 import { HOLES, signatureMoveFor, twistForStrain } from './flickPhysics.js';
 import { bonusPctForLevel, levelForXp, readMastery, writeMastery } from './mastery.js';
@@ -44,7 +45,8 @@ const SUB_TABS = {
     { key: 'powers', label: 'Perks' },
   ],
 };
-const TOP_KEYS = TOP_TABS.map((item) => item.key);
+const ADMIN_TAB = { key: 'admin', label: 'Admin', hint: 'Collection · games · treasury' };
+const TOP_KEYS = [...TOP_TABS.map((item) => item.key), ADMIN_TAB.key];
 const DEFAULT_SUB = { play: 'select', collect: 'book', info: 'facts' };
 const HASH_ROUTES = {
   adopt: { tab: 'adopt', sub: null },
@@ -62,6 +64,7 @@ const HASH_ROUTES = {
   how: { tab: 'info', sub: 'how' },
   powers: { tab: 'info', sub: 'powers' },
   leaders: { tab: 'leaders', sub: null },
+  admin: { tab: 'admin', sub: null },
 };
 
 function routeFromHash() {
@@ -363,7 +366,8 @@ function SubTabs({ parentKey, label, tabs, active, badges, onSelect, onKeyDown }
   );
 }
 
-function Header({ config, address, connecting, balance, seedTotal, tab, onSelectTab, onConnect, onDisconnect }) {
+function Header({ config, address, connecting, balance, seedTotal, tab, admin = false, onSelectTab, onConnect, onDisconnect }) {
+  const navTabs = admin ? [...TOP_TABS, ADMIN_TAB] : TOP_TABS;
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef(null);
@@ -416,7 +420,7 @@ function Header({ config, address, connecting, balance, seedTotal, tab, onSelect
         </a>
 
         <nav className="nav" aria-label="Main navigation">
-          {TOP_TABS.map((item) => (
+          {navTabs.map((item) => (
             <a
               key={item.key}
               href={`#${item.key}`}
@@ -1810,6 +1814,9 @@ export default function App() {
   const xpQueueRef = useRef(Promise.resolve());
 
   const { address, connecting, connect, disconnect, signGroup } = usePeraWallet(config?.network?.chainId);
+  const treasuryAddress = String(config?.sale?.treasuryAddress || '').trim();
+  const isAdmin = Boolean(address && treasuryAddress && address === treasuryAddress);
+  const hubTabs = useMemo(() => (isAdmin ? [...TOP_TABS, ADMIN_TAB] : TOP_TABS), [isAdmin]);
 
   const showToast = useCallback((type, message, extra = {}) => {
     setToast({ id: Date.now() + Math.random(), type, message, ...extra });
@@ -2549,6 +2556,11 @@ export default function App() {
     }
   }, []);
 
+  // The admin tab is only for the connected treasury wallet.
+  useEffect(() => {
+    if (tab === 'admin' && !isAdmin) selectTab('adopt', { scroll: false });
+  }, [tab, isAdmin, selectTab]);
+
   const openModal = useCallback((id) => {
     setSelectedId(id);
     try {
@@ -2709,13 +2721,13 @@ export default function App() {
 
   const onHubTabKeyDown = (event, index) => {
     let nextIndex = null;
-    if (event.key === 'ArrowRight') nextIndex = (index + 1) % TOP_TABS.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + TOP_TABS.length) % TOP_TABS.length;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % hubTabs.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + hubTabs.length) % hubTabs.length;
     else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = TOP_TABS.length - 1;
+    else if (event.key === 'End') nextIndex = hubTabs.length - 1;
     if (nextIndex === null) return;
     event.preventDefault();
-    const key = TOP_TABS[nextIndex].key;
+    const key = hubTabs[nextIndex].key;
     selectTab(key, { scroll: false });
     window.requestAnimationFrame(() => document.getElementById(`tab-${key}`)?.focus());
   };
@@ -2766,6 +2778,7 @@ export default function App() {
         balance={balance}
         seedTotal={mySeeds}
         tab={tab}
+        admin={isAdmin}
         onSelectTab={selectTab}
         onConnect={handleConnect}
         onDisconnect={handleDisconnect}
@@ -2778,7 +2791,7 @@ export default function App() {
             <span className="hub-head-note">Switch tabs any time. Your game stays where you left it.</span>
           </div>
           <div className="hub-tabs" role="tablist" aria-label="Main sections">
-            {TOP_TABS.map((item, index) => {
+            {hubTabs.map((item, index) => {
               const selected = tab === item.key;
               const badge = tabBadge(item.key);
               return (
@@ -3153,6 +3166,18 @@ export default function App() {
               />
             </div>
           </div>
+
+          {isAdmin && (
+            <div
+              id="panel-admin"
+              className="hub-panel"
+              role="tabpanel"
+              aria-labelledby="tab-admin"
+              hidden={tab !== 'admin'}
+            >
+              <AdminPanel config={config} />
+            </div>
+          )}
 
           <div
             id="panel-info"

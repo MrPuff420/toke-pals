@@ -7,6 +7,7 @@ import {
   createAlgod,
   createIndexer,
   getAccountAssets,
+  getAccountHoldings,
   getAccountSummary,
   isValidAddress,
   friendlyNodeError,
@@ -430,6 +431,202 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     res.set('Access-Control-Allow-Origin', '*');
     res.type('application/json; charset=utf-8');
     res.send(body);
+  });
+
+  // ----- admin overview: collection, games and treasury holdings (read only) -----
+  app.get('/api/admin/overview', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const snapshot = await store.withLock(() => {
+      const sale = minter.saleInfo();
+      const mints = [...(store.state.mints?.real || [])];
+      const ownerSet = new Set();
+      for (const record of mints) {
+        const owner = String(record?.owner || '').trim();
+        if (owner) ownerSet.add(owner);
+      }
+      const latestSaleRecord = mints.reduce(
+        (latest, record) =>
+          !latest || String(record?.mintedAt || '') > String(latest?.mintedAt || '') ? record : latest,
+        null
+      );
+
+      let rankedCards = 0;
+      let totalXp = 0;
+      let totalWins = 0;
+      let totalLosses = 0;
+      for (const [key, raw] of Object.entries(store.state.progress || {})) {
+        if (key.startsWith('demo:')) continue;
+        const tokenId = Number(key);
+        if (!Number.isInteger(tokenId) || tokenId < 1 || tokenId > collection.total) continue;
+        const xp = Math.max(0, Math.floor(Number(raw?.xp) || 0));
+        const wins = Math.max(0, Math.floor(Number(raw?.wins) || 0));
+        const losses = Math.max(0, Math.floor(Number(raw?.losses) || 0));
+        if (xp > 0 || wins > 0) rankedCards += 1;
+        totalXp += xp;
+        totalWins += wins;
+        totalLosses += losses;
+      }
+
+      let caredCards = 0;
+      let podCaredCards = 0;
+      let careBadges = 0;
+      let podBadges = 0;
+      for (const raw of Object.values(store.state.care || {})) {
+        if (!raw || typeof raw !== 'object') continue;
+        const care = raw;
+        if (
+          Math.max(0, Number(care.bond) || 0) > 0 ||
+          Math.max(0, Number(care.daySeeds) || 0) > 0 ||
+          Object.values(care.dayActions || {}).some(Boolean)
+        ) {
+          caredCards += 1;
+        }
+        const pod = care.pod || {};
+        if (
+          Math.max(0, Number(pod.bond) || 0) > 0 ||
+          Math.max(0, Number(pod.xp) || 0) > 0 ||
+          Math.max(0, Number(pod.seeds) || 0) > 0 ||
+          Object.keys(pod.supported || {}).length > 0
+        ) {
+          podCaredCards += 1;
+        }
+        if (care.badges?.care) careBadges += 1;
+        if (care.badges?.pod) podBadges += 1;
+      }
+
+      let seedWallets = 0;
+      let seedTotal = 0;
+      for (const profile of Object.values(store.state.profiles || {})) {
+        const seeds = Math.max(0, Math.floor(Number(profile?.seeds) || 0));
+        if (seeds > 0) seedWallets += 1;
+        seedTotal += seeds;
+      }
+      let paidSeeds = 0;
+      let awardCount = 0;
+      for (const award of Object.values(store.state.seedAwards || {})) {
+        const amount = Math.max(0, Math.floor(Number(award?.amount) || 0));
+        if (amount > 0) awardCount += 1;
+        paidSeeds += amount;
+      }
+
+      const palByAsset = new Map();
+      for (const [id, asset] of Object.entries(store.state.assets || {})) {
+        if (!asset?.assetId) continue;
+        const tokenId = Number(id);
+        const token = collection.getToken(tokenId);
+        palByAsset.set(String(asset.assetId), {
+          tokenId,
+          name: token?.name || '',
+          pal: token?.pal || '',
+        });
+      }
+
+      return {
+        sale,
+        collection: {
+          total: collection.total,
+          sold: sale.sold,
+          remaining: Math.max(0, collection.total - sale.sold),
+          soldOut: sale.sold >= collection.total,
+          inProgress: Object.keys(store.state.attempts || {}).length > 0,
+          priceMicroAlgos: String(sale.priceMicroAlgos),
+          nextPriceMicroAlgos:
+            sale.nextPriceMicroAlgos === null || sale.nextPriceMicroAlgos === undefined
+              ? null
+              : String(sale.nextPriceMicroAlgos),
+          basePriceMicroAlgos: String(sale.basePriceMicroAlgos),
+          stepPriceMicroAlgos: String(sale.stepPriceMicroAlgos),
+          groupSize: sale.groupSize,
+          mintedCount: sale.mintedCount,
+          treasuryAddress: sale.treasuryAddress,
+          holders: ownerSet.size,
+          latestSale: latestSaleRecord
+            ? {
+                token: latestSaleRecord.token,
+                priceMicroAlgos: String(latestSaleRecord.priceMicroAlgos ?? 0),
+                owner: latestSaleRecord.owner || null,
+                mintedAt: latestSaleRecord.mintedAt || null,
+              }
+            : null,
+        },
+        games: {
+          rankedCards,
+          totalXp,
+          totalWins,
+          totalLosses,
+          caredCards,
+          podCaredCards,
+          careBadges,
+          podBadges,
+          seedWallets,
+          seedTotal,
+          paidSeeds,
+          awardCount,
+        },
+        palByAsset,
+      };
+    });
+
+    let royal = null;
+    try {
+      const stateRoyal = await battles.royalState();
+      royal = {
+        weekKey: stateRoyal.weekKey,
+        open: stateRoyal.open,
+        entryCount: stateRoyal.entryCount,
+        lockAt: stateRoyal.lockAt,
+        minEntries: stateRoyal.minEntries,
+        prizes: stateRoyal.prizes,
+        history: (stateRoyal.history || []).slice(0, 5),
+      };
+    } catch {
+      royal = null;
+    }
+
+    const treasuryAddress = snapshot.collection.treasuryAddress;
+    let holdings = null;
+    let holdingsError = null;
+    if (treasuryAddress) {
+      try {
+        holdings = await getAccountHoldings(algod, treasuryAddress);
+      } catch (err) {
+        holdingsError = friendlyNodeError(err);
+      }
+    }
+    const seedAssetId = String(config.seedAssetId);
+    const assets = holdings
+      ? holdings.assets.map((asset) => {
+          if (asset.assetId === seedAssetId) {
+            return { ...asset, label: 'HSED seed token' };
+          }
+          const pal = snapshot.palByAsset.get(asset.assetId);
+          if (pal) return { ...asset, label: `Toke Pal #${String(pal.tokenId).padStart(3, '0')} · ${pal.name}` };
+          return { ...asset, label: 'Other asset' };
+        })
+      : [];
+    const seedHolding = assets.find((asset) => asset.assetId === seedAssetId) || null;
+    const palNftsHeld = assets.filter((asset) => snapshot.palByAsset.has(asset.assetId)).length;
+
+    const { palByAsset: _palByAsset, ...publicSnapshot } = snapshot;
+    res.json({
+      updatedAt: new Date().toISOString(),
+      network: config.network.label,
+      ...publicSnapshot,
+      games: { ...publicSnapshot.games, royal },
+      treasury: {
+        address: treasuryAddress,
+        funded: Boolean(holdings?.funded),
+        balanceMicroAlgos: holdings?.balanceMicroAlgos ?? null,
+        minBalanceMicroAlgos: holdings?.minBalanceMicroAlgos ?? null,
+        spendableMicroAlgos: holdings?.spendableMicroAlgos ?? null,
+        seedAssetId,
+        seedOptedIn: Boolean(seedHolding),
+        seedBalance: seedHolding?.amount ?? '0',
+        palNftsHeld,
+        assets,
+        error: holdingsError,
+      },
+    });
   });
 
   // ----- 404 for unknown API routes -----

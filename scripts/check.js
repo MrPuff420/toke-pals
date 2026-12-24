@@ -1152,6 +1152,16 @@ try {
   assert.equal(liveConfig.json.sale.mintedCount, 420);
   assert.equal(liveConfig.json.sale.treasuryAddress, treasury.address);
 
+  const adminOverview = await call('GET', '/api/admin/overview');
+  assert.equal(adminOverview.status, 200);
+  assert.equal(adminOverview.json.collection.total, 420);
+  assert.equal(adminOverview.json.collection.treasuryAddress, treasury.address);
+  assert.equal(adminOverview.json.treasury.address, treasury.address);
+  assert.ok(Array.isArray(adminOverview.json.treasury.assets));
+  assert.equal(typeof adminOverview.json.games.totalXp, 'number');
+  assert.equal(typeof adminOverview.json.games.rankedCards, 'number');
+  pass('admin overview: collection, games and treasury holdings');
+
   const httpPrep = await call('POST', '/api/mint/prepare', { mode: 'real', address: buyer });
   assert.equal(httpPrep.status, 200, JSON.stringify(httpPrep.json));
   assert.equal(httpPrep.json.txns.length, 2);

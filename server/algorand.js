@@ -709,6 +709,44 @@ export async function getAccountSummary(algod, address) {
   }
 }
 
+/** Account ALGO balance and every asset with a nonzero balance, for the admin overview. */
+export async function getAccountHoldings(algod, address) {
+  try {
+    const info = await algod.accountInformation(address).do();
+    const amount = BigInt(info.amount ?? 0);
+    const minBalance = BigInt(info.minBalance ?? 0);
+    const spendable = amount > minBalance ? amount - minBalance : 0n;
+    const assets = (info.assets || [])
+      .filter((asset) => BigInt(asset.amount ?? 0) > 0n)
+      .map((asset) => ({
+        assetId: String(asset.assetId ?? asset['asset-id']),
+        amount: String(asset.amount),
+      }));
+    return {
+      address,
+      funded: true,
+      balanceMicroAlgos: amount.toString(),
+      minBalanceMicroAlgos: minBalance.toString(),
+      spendableMicroAlgos: spendable.toString(),
+      assets,
+    };
+  } catch (err) {
+    const status = statusOf(err);
+    const message = String(err?.message || '');
+    if (status === 404 || /account not found/i.test(message)) {
+      return {
+        address,
+        funded: false,
+        balanceMicroAlgos: '0',
+        minBalanceMicroAlgos: '0',
+        spendableMicroAlgos: '0',
+        assets: [],
+      };
+    }
+    throw err;
+  }
+}
+
 /** Asset IDs with a balance above zero that one account holds. Missing account = none. */
 export async function getAccountAssets(algod, address) {
   try {
