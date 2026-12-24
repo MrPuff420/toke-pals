@@ -751,6 +751,13 @@ function PalPod({
           </div>
         )}
 
+        {token && !owned && address && (
+          <p className="pod-care-note">
+            This pal is not in your wallet yet, so Poke, Treat and Pet are just for fun here. Care
+            saves only on cards you own: open your card in Battle or the Sticker Book to care for it.
+          </p>
+        )}
+
         <div className="pod-controls">
           <div className="pod-line">
             <span><strong>{minted}</strong> adopted</span>

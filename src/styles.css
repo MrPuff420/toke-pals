@@ -1605,6 +1605,12 @@ button {
 .care-btn.is-used { filter: saturate(0.55); }
 .care-hint { margin: 0; font-size: 0.68rem; line-height: 1.45; color: #4b3a70; }
 .pod-care { margin: 0 0 12px; }
+.pod-care-note {
+  margin: 0 0 12px;
+  font-size: 0.7rem;
+  line-height: 1.45;
+  color: #4b3a70;
+}
 .modal-care { margin: 10px 0 12px; }
 .battle-care { grid-column: 1 / -1; margin-top: 12px; }
 .book-tile-care {
