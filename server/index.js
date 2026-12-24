@@ -236,6 +236,11 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     res.json(await battles.leaderboard());
   });
 
+  app.get('/api/holder/:tokenId', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await battles.holderForToken(req.params.tokenId));
+  });
+
   app.get('/api/progress', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(await battles.progressFor(req.query.address));

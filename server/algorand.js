@@ -234,15 +234,33 @@ export function clearAccountCache(algod, address) {
   }
 }
 
-const HOLDER_CACHE_MS = 60_000;
+// Nodely free tier (from 15 Dec 2026): 256,000 work units or 2 GB per UTC day
+// per IP/site group, and backend calls get 5 work units per second. An
+// indexer asset lookup costs about 3 work units (10 at the historical rate).
+// Keep holder lookups far below that shared allowance: cache for 5 minutes,
+// start at most one request per second, and stop at 1,500 requests per UTC
+// day (about 4,500-15,000 work units, under 6% of the daily allowance).
 const HOLDER_TIMEOUT_MS = 6000;
+export const INDEXER_HOLDER_CACHE_MS = 5 * 60_000;
+export const INDEXER_DAILY_CAP = 1500;
+export const INDEXER_REQUEST_GAP_MS = 1000;
+export const INDEXER_LOOKUP_WAIT_MS = 1800;
 
 /**
- * Read the current on-chain holder of an ASA from the indexer. Responses are
- * cached briefly, so the leaderboard does not hit the indexer on every load.
- * A failed lookup throws, so the caller can fall back to the sale record.
+ * Read the current on-chain holder of an ASA from the indexer. Results are
+ * cached and every request uses the daily budget. A lookup waits only a short
+ * time; if no slot is free the fetch finishes in the background and the
+ * caller can use the sale record until the cache is warm. A failed lookup
+ * throws, so the caller can fall back to the sale record.
  */
-export function createIndexer(network = {}) {
+export function createIndexer(network = {}, options = {}) {
+  const cacheMs = Number.isFinite(options.cacheMs) ? options.cacheMs : INDEXER_HOLDER_CACHE_MS;
+  const dailyCap = Number.isFinite(options.dailyCap) ? options.dailyCap : INDEXER_DAILY_CAP;
+  const requestGapMs = Number.isFinite(options.requestGapMs) ? options.requestGapMs : INDEXER_REQUEST_GAP_MS;
+  const lookupWaitMs = Number.isFinite(options.lookupWaitMs) ? options.lookupWaitMs : INDEXER_LOOKUP_WAIT_MS;
+  const fetchImpl = options.fetchImpl || fetch;
+  const now = options.now || (() => Date.now());
+
   const servers = [];
   for (const value of [network.indexerServer, ...(network.indexerFallbacks || [])]) {
     if (!value) continue;
@@ -255,47 +273,109 @@ export function createIndexer(network = {}) {
     if (!servers.includes(origin)) servers.push(origin);
   }
   const cache = new Map();
+  const inflight = new Map();
+  let dayKey = '';
+  let usedToday = 0;
+  let nextRequestAt = 0;
+  let tail = Promise.resolve();
+
+  function stats() {
+    return { day: dayKey, usedToday, dailyCap, cacheSize: cache.size };
+  }
+
+  /** Wait for a request slot and count one indexer call against the daily cap. */
+  function waitForSlot() {
+    const slot = tail.then(async () => {
+      const today = new Date(now()).toISOString().slice(0, 10);
+      if (today !== dayKey) {
+        dayKey = today;
+        usedToday = 0;
+      }
+      if (usedToday >= dailyCap) {
+        const err = new Error('The indexer daily request cap is reached.');
+        err.code = 'INDEXER_CAP';
+        throw err;
+      }
+      const wait = nextRequestAt - now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      nextRequestAt = now() + requestGapMs;
+      usedToday += 1;
+    });
+    tail = slot.then(() => undefined, () => undefined);
+    return slot;
+  }
+
+  async function fetchHolder(id) {
+    try {
+      let lastError = null;
+      for (const server of servers) {
+        await waitForSlot();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), HOLDER_TIMEOUT_MS);
+        try {
+          const response = await fetchImpl(
+            `${server}/v2/assets/${id}/balances?currency-greater-than=0`,
+            { signal: controller.signal, headers: { accept: 'application/json' } }
+          );
+          if (!response.ok) {
+            const err = new Error(`Indexer request failed with HTTP ${response.status}.`);
+            err.status = response.status;
+            lastError = err;
+            continue;
+          }
+          const data = await response.json();
+          const balances = Array.isArray(data?.balances) ? data.balances : [];
+          const best = balances
+            .filter((item) => Number(item?.amount || 0) > 0 && isValidAddress(item?.address))
+            .sort((a, b) => Number(b.amount) - Number(a.amount))[0];
+          const holder = best ? String(best.address).trim() : null;
+          if (cache.size > 500) cache.clear();
+          cache.set(id, { value: holder, expires: now() + cacheMs });
+          return holder;
+        } catch (err) {
+          lastError = err;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      throw lastError || new Error('No indexer is set.');
+    } catch (err) {
+      // When the cap is reached or the indexer is down, a stale cached holder
+      // is still better than the old sale record.
+      const stale = cache.get(id);
+      if (stale) return stale.value;
+      throw err;
+    }
+  }
 
   async function getAssetHolder(rawAssetId) {
     const id = String(rawAssetId ?? '').trim();
     if (!/^\d+$/.test(id) || servers.length === 0) return null;
     const hit = cache.get(id);
-    if (hit && hit.expires > Date.now()) return hit.value;
-    let lastError = null;
-    for (const server of servers) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), HOLDER_TIMEOUT_MS);
-      try {
-        const response = await fetch(
-          `${server}/v2/assets/${id}/balances?currency-greater-than=0`,
-          { signal: controller.signal, headers: { accept: 'application/json' } }
-        );
-        if (!response.ok) {
-          const err = new Error(`Indexer request failed with HTTP ${response.status}.`);
-          err.status = response.status;
-          lastError = err;
-          continue;
-        }
-        const data = await response.json();
-        const balances = Array.isArray(data?.balances) ? data.balances : [];
-        const best = balances
-          .filter((item) => Number(item?.amount || 0) > 0 && isValidAddress(item?.address))
-          .sort((a, b) => Number(b.amount) - Number(a.amount))[0];
-        const holder = best ? String(best.address).trim() : null;
-        if (cache.size > 500) cache.clear();
-        cache.set(id, { value: holder, expires: Date.now() + HOLDER_CACHE_MS });
-        return holder;
-      } catch (err) {
-        lastError = err;
-      } finally {
-        clearTimeout(timer);
-      }
+    if (hit && hit.expires > now()) return hit.value;
+    let job = inflight.get(id);
+    if (!job) {
+      job = fetchHolder(id).finally(() => {
+        inflight.delete(id);
+      });
+      inflight.set(id, job);
     }
-    throw lastError || new Error('No indexer is set.');
+    if (lookupWaitMs <= 0) return job;
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), lookupWaitMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+    try {
+      return await Promise.race([job, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {
     getAssetHolder,
+    stats,
     clearCache() {
       cache.clear();
     },

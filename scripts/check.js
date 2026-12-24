@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import algosdk from 'algosdk';
 import { buildRuntime } from '../server/index.js';
-import { buildArc69UpdateTxn, buildAssetDestroyTxn, createAlgod, submitGroupAndConfirm, verifySignedTxn } from '../server/algorand.js';
+import { buildArc69UpdateTxn, buildAssetDestroyTxn, createAlgod, createIndexer, submitGroupAndConfirm, verifySignedTxn, INDEXER_DAILY_CAP, INDEXER_HOLDER_CACHE_MS, INDEXER_REQUEST_GAP_MS } from '../server/algorand.js';
 import { createMinter, tokensFromAssetHoldings } from '../server/mint.js';
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
@@ -1186,6 +1186,8 @@ try {
   assert.equal(accountRes.status, 200);
   assert.equal(accountRes.json.address, buyer);
   assert.ok(BigInt(accountRes.json.spendableMicroAlgos) >= 0n);
+  assert.equal((await call('GET', '/api/holder/999')).status, 400);
+  assert.equal((await call('GET', '/api/holder/not-a-number')).status, 400);
   pass('wallet address validation and balance endpoint');
 
   // 8. demo mode is removed: no demo route, and demo requests need a wallet
@@ -2166,12 +2168,66 @@ try {
   assert.equal(holderWallet.xp, 1370, 'wallet XP is the sum of its cards');
   assert.ok(!realBoard.cards.some((card) => card.tokenId === 2), 'legacy demo cards stay out of the board');
   assert.ok(!('demo' in realBoard.wallets[0]), 'wallet rows have no demo flag');
+  // The card pop-up uses the same current-holder lookup.
+  const sevenHolder = await battle.holderForToken(7);
+  assert.equal(sevenHolder.tokenId, 7);
+  assert.equal(sevenHolder.holder, tradedHolder, 'card holder lookup uses the current on-chain holder');
+  assert.equal(sevenHolder.source, 'chain');
   // If the indexer cannot answer, the sale record wallet is the fallback.
   for (const assetId of ['900001', '900004', '900006', '900007']) indexerFail.add(assetId);
   const fallbackBoard = await battle.leaderboard();
   assert.equal(fallbackBoard.cards[0].holder, otherHolder, 'indexer failure falls back to the sale record');
+  const fallbackSeven = await battle.holderForToken(7);
+  assert.equal(fallbackSeven.holder, otherHolder, 'card holder falls back to the sale record');
+  assert.equal(fallbackSeven.source, 'record');
   indexerFail.clear();
   pass('leaderboard: top cards by XP with current on-chain holder wallet, and top wallets by card XP');
+
+  // Indexer holder lookups are cached, spaced, and capped to protect the free quota.
+  assert.equal(INDEXER_DAILY_CAP, 1500);
+  assert.ok(INDEXER_HOLDER_CACHE_MS >= 5 * 60_000);
+  assert.ok(INDEXER_REQUEST_GAP_MS >= 1000);
+  let cappedNow = 1_700_000_000_000;
+  let indexerCalls = 0;
+  const cappedIndexer = createIndexer(
+    { indexerServer: 'https://idx.test', indexerFallbacks: ['https://idx-backup.test'] },
+    {
+      cacheMs: 1000,
+      dailyCap: 2,
+      requestGapMs: 1,
+      lookupWaitMs: 1000,
+      fetchImpl: async (url) => {
+        indexerCalls += 1;
+        assert.match(url, /\/v2\/assets\/\d+\/balances\?currency-greater-than=0$/);
+        const id = /\/assets\/(\d+)\//.exec(url)[1];
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            balances: [{ address: id === '2' ? otherHolder : battleHolder, amount: 1 }],
+          }),
+        };
+      },
+      now: () => cappedNow,
+    }
+  );
+  assert.equal(await cappedIndexer.getAssetHolder('1'), battleHolder);
+  assert.equal(await cappedIndexer.getAssetHolder('1'), battleHolder, 'cached holder is reused');
+  assert.equal(indexerCalls, 1, 'a cached holder makes no new indexer request');
+  assert.equal(await cappedIndexer.getAssetHolder('2'), otherHolder);
+  assert.equal(indexerCalls, 2);
+  assert.equal(cappedIndexer.stats().usedToday, 2);
+  await assert.rejects(
+    () => cappedIndexer.getAssetHolder('3'),
+    (err) => err.code === 'INDEXER_CAP',
+    'the daily cap stops new indexer requests'
+  );
+  assert.equal(indexerCalls, 2, 'no request is sent after the daily cap');
+  cappedNow += 24 * 60 * 60 * 1000;
+  assert.equal(await cappedIndexer.getAssetHolder('2'), otherHolder, 'cache expires after the short window');
+  assert.equal(indexerCalls, 3, 'the cap resets on the next UTC day');
+  assert.equal(cappedIndexer.stats().usedToday, 1);
+  pass('indexer holder lookups: cached, spaced, capped under the free daily quota');
   pass('AI battle server: ownership checks, Sticker-Fling-only levels, HSED win rewards, ARC-69 note updates');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.

@@ -834,6 +834,33 @@ export function createBattleManager({
     return { mode: 'real', updatedAt: new Date(snapshot.at).toISOString(), cards, wallets: topWallets };
   }
 
+  /** Current on-chain holder for one card, with the sale record as fallback. */
+  async function holderForToken(rawTokenId) {
+    const tokenId = parseTokenId(rawTokenId);
+    const record = await store.withLock(() => {
+      const mint = (store.state.mints?.real || []).find((item) => Number(item.token) === tokenId);
+      const assetId = mint?.assetId || store.state.assets?.[String(tokenId)]?.assetId || null;
+      return {
+        owner: mint?.owner ? String(mint.owner).trim() : null,
+        assetId: assetId ? String(assetId) : null,
+      };
+    });
+    let holder = record.owner;
+    let source = record.owner ? 'record' : 'none';
+    if (indexer && record.assetId) {
+      try {
+        const onChain = await indexer.getAssetHolder(record.assetId);
+        if (onChain) {
+          holder = onChain;
+          source = 'chain';
+        }
+      } catch {
+        /* Keep the sale record holder. */
+      }
+    }
+    return { tokenId, holder, assetId: record.assetId, source };
+  }
+
   async function progressFor(rawAddress = null) {
     const owner = String(rawAddress || '').trim();
     const result = await store.withLock(async () => {
@@ -1167,5 +1194,5 @@ export function createBattleManager({
     };
   }
 
-  return { progressFor, addXp, fight, saveRun, reportRunLost, retryChain, leaderboard };
+  return { progressFor, addXp, fight, saveRun, reportRunLost, retryChain, leaderboard, holderForToken };
 }

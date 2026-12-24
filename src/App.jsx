@@ -20,6 +20,7 @@ const PAGE_SIZE = 24;
 const TOP_TABS = [
   { key: 'adopt', label: 'Adopt', hint: 'Get a pal · play the pod' },
   { key: 'play', label: 'Play', hint: 'Sticker Flick · AI Battle' },
+  { key: 'leaders', label: 'Leaders', hint: 'Top cards · wallet holders' },
   { key: 'collect', label: 'Collect', hint: 'Sticker Book · Pal-dex' },
   { key: 'info', label: 'Info', hint: 'Facts · Rules · Perks' },
 ];
@@ -37,7 +38,6 @@ const SUB_TABS = {
     { key: 'facts', label: 'Facts' },
     { key: 'how', label: 'Rules' },
     { key: 'powers', label: 'Perks' },
-    { key: 'leaders', label: 'Leaders' },
   ],
 };
 const TOP_KEYS = TOP_TABS.map((item) => item.key);
@@ -56,7 +56,7 @@ const HASH_ROUTES = {
   facts: { tab: 'info', sub: 'facts' },
   how: { tab: 'info', sub: 'how' },
   powers: { tab: 'info', sub: 'powers' },
-  leaders: { tab: 'info', sub: 'leaders' },
+  leaders: { tab: 'leaders', sub: null },
 };
 
 function routeFromHash() {
@@ -1203,6 +1203,8 @@ function PalModal({
   onPlay,
 }) {
   const closeRef = useRef(null);
+  const hasRecord = Boolean(record);
+  const [chainHolder, setChainHolder] = useState(null);
   const explorer = config.network.explorerBase;
   const sale = saleInfoForConfig(config);
   const cost = sale.priceAlgo;
@@ -1225,6 +1227,28 @@ function PalModal({
       window.removeEventListener('keydown', onKey);
     };
   }, [onClose]);
+
+  // The Owner line shows the wallet that holds the card on chain now, not the
+  // wallet from the adoption record. Fall back to the record if the lookup fails.
+  useEffect(() => {
+    if (!hasRecord) {
+      setChainHolder(null);
+      return undefined;
+    }
+    let live = true;
+    setChainHolder(null);
+    fetch(`/api/holder/${token.id}`, { cache: 'no-store' })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (live && data && data.holder) setChainHolder(data.holder);
+      })
+      .catch(() => {
+        /* Keep the sale record holder. */
+      });
+    return () => {
+      live = false;
+    };
+  }, [hasRecord, token.id]);
 
   let cta = null;
   if (!record && !state?.soldOut) {
@@ -1283,6 +1307,9 @@ function PalModal({
       );
     }
   }
+
+  const holder = chainHolder || record?.owner || null;
+  const holderIsYou = Boolean(address) && holder === address;
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -1397,7 +1424,16 @@ function PalModal({
                 </div>
                 <div>
                   <dt>Owner</dt>
-                  <dd><a href={`${explorer}/account/${record.owner}`} target="_blank" rel="noreferrer">{shortAddress(record.owner, 6, 6)} <ArrowIcon size={11} /></a></dd>
+                  <dd>
+                    {holder ? (
+                      <a href={`${explorer}/account/${holder}`} target="_blank" rel="noreferrer" title={holder}>
+                        {shortAddress(holder, 6, 6)} <ArrowIcon size={11} />
+                      </a>
+                    ) : (
+                      'No on-chain holder found'
+                    )}
+                    {holderIsYou && <span className="leader-tag">You</span>}
+                  </dd>
                 </div>
                 <div>
                   <dt>Adopted</dt>
@@ -2759,6 +2795,16 @@ export default function App() {
           </div>
 
           <div
+            id="panel-leaders"
+            className="hub-panel"
+            role="tabpanel"
+            aria-labelledby="tab-leaders"
+            hidden={tab !== 'leaders'}
+          >
+            <Leaderboard tokens={tokens} config={config} address={address} />
+          </div>
+
+          <div
             id="panel-collect"
             className="hub-panel"
             role="tabpanel"
@@ -2851,15 +2897,6 @@ export default function App() {
               hidden={subTabs.info !== 'powers'}
             >
               <CardPowers />
-            </div>
-            <div
-              id="panel-leaders"
-              className="hub-panel hub-subpanel"
-              role="tabpanel"
-              aria-labelledby="subtab-leaders"
-              hidden={subTabs.info !== 'leaders'}
-            >
-              <Leaderboard tokens={tokens} config={config} address={address} />
             </div>
           </div>
         </section>
