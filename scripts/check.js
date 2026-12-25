@@ -3238,6 +3238,10 @@ try {
   });
   assert.equal(gauntletStart.stage.total, GAUNTLET_STAGES);
   assert.equal(gauntletStart.enemies.length, GAUNTLET_STAGES);
+  assert.ok(
+    gauntletStart.enemies.every((fighter) => fighter.level === 18),
+    'gauntlet rivals roll L-2, L-1 or L (fixed roll gives Lv 18)'
+  );
   const gauntletEnd = await playOut(gauntletStart);
   assert.equal(gauntletEnd.done, true);
   assert.equal(gauntletEnd.won, true, 'a Lv 19 card clears the gauntlet');
@@ -3307,6 +3311,23 @@ try {
     assert.equal(cooling, fighter.entered, `card ${id} rests only when it fought`);
   }
   pass('squad battle: 3 cards fight in order, entered cards rest and pay their win reward');
+
+  // Squad rivals scale to the card they face, not only the first pick.
+  duelStore.state.progress['1'] = { ...duelStore.state.progress['1'], xp: MASTERY_XP[9], battleCooldownUntil: 0 };
+  duelStore.state.progress['3'] = { ...duelStore.state.progress['3'], xp: MASTERY_XP[11], battleCooldownUntil: 0 };
+  duelStore.state.progress['5'] = { ...duelStore.state.progress['5'], xp: MASTERY_XP[7], battleCooldownUntil: 0 };
+  await duelStore.save();
+  const mixedSquad = await duel.startBattle({
+    address: duelOwner,
+    mode: 'squad',
+    tokenIds: [1, 3, 5],
+  });
+  assert.deepEqual(mixedSquad.players.map((fighter) => fighter.level), [10, 12, 8]);
+  assert.deepEqual(
+    mixedSquad.enemies.map((fighter) => fighter.level),
+    [10, 12, 8],
+    'each squad rival is the level of the card it faces (fixed roll gives no offset)'
+  );
 
   // Daily puzzle: same 3 rivals, arena and rolls for all players; score table;
   // first win each UTC day pays HSED and never changes the card record.

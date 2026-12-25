@@ -1132,21 +1132,26 @@ export function createBattleManager({
         finalArena = token.hangout;
         enemyDefs = [{ token, level: rival.level }];
       } else if (mode === 'gauntlet') {
+        // Rivals are L-2, L-1 or L, one level below the card on average,
+        // so a random arena roll stays fair across three fights in a row.
         const baseLevel = levels[0];
         enemyDefs = enemyPool(GAUNTLET_STAGES, ids, rng).map((tokenId) => {
-          const offset = Math.floor(rng() * 3) - 1;
+          const offset = Math.floor(rng() * 3) - 2;
           return {
             token: collection.getToken(tokenId),
             level: Math.max(1, Math.min(MASTERY_MAX, baseLevel + offset)),
           };
         });
       } else if (mode === 'squad') {
+        // Each rival scales to the squad card it faces, not only the first
+        // pick, so card order cannot change the challenge.
         const baseLevel = levels[0];
-        enemyDefs = enemyPool(SQUAD_SIZE, ids, rng).map((tokenId) => {
+        enemyDefs = enemyPool(SQUAD_SIZE, ids, rng).map((tokenId, index) => {
           const offset = Math.floor(rng() * 3) - 1;
+          const slotLevel = levels[index] ?? baseLevel;
           return {
             token: collection.getToken(tokenId),
-            level: Math.max(1, Math.min(MASTERY_MAX, baseLevel + offset)),
+            level: Math.max(1, Math.min(MASTERY_MAX, slotLevel + offset)),
           };
         });
       } else {
