@@ -110,6 +110,9 @@ function FighterCard({ fighter, hp, art, fx = null, animKey = 0, side = 'player'
           ? `Lv ${fighter?.level ?? 1} · ${fighter?.strain || 'Unknown strain'}${fighter?.role ? ` · ${fighter.role}` : ''}`
           : 'Mystery pal'}
       </span>
+      {fighter?.homeBonus && (
+        <em className="battle-home-flag">Home arena +{Math.round(HOME_BONUS * 100)}%</em>
+      )}
       {fighter && (
         <span className="battle-fighter-line">
           ATK {attackNow} · DEF {fighter.defense} · SPD {fighter.speed} · CRIT {fighter.critPct}%
@@ -242,7 +245,9 @@ function FighterStats({ fighter, title }) {
       <strong>{fighter.pal} <em>Lv {fighter.level}</em></strong>
       <p>
         {fighter.strain} · {fighter.hangout}
-        {fighter.homeBonus ? ` · home arena +${Math.round(HOME_BONUS * 100)}%` : ''}
+        {fighter.homeBonus && (
+          <> · <strong className="battle-home-inline">home arena +{Math.round(HOME_BONUS * 100)}%</strong></>
+        )}
       </p>
       <dl className="battle-stat-rows">
         <div><dt>HP</dt><dd>{fighter.maxHp} <span>Chill feeds HP and defense</span></dd></div>
@@ -790,6 +795,26 @@ export default function Battle({
       .map((badge) => badge.label)
     : [];
   const lastLog = battle?.log?.length ? battle.log[battle.log.length - 1] : null;
+  // Name every card that gets the home arena bonus this fight. The board
+  // shows it on each card; this line also lists squad cards that are waiting.
+  const homeLine = (() => {
+    if (!battle) return '';
+    const parts = [];
+    const add = (fighters, side) => {
+      const counts = new Map();
+      for (const fighter of fighters || []) {
+        if (!fighter?.homeBonus) continue;
+        counts.set(fighter.pal, (counts.get(fighter.pal) || 0) + 1);
+      }
+      for (const [pal, count] of counts) {
+        parts.push(`${side} ${pal}${count > 1 ? ` ×${count}` : ''}`);
+      }
+    };
+    add(battle.players, 'your');
+    add(battle.enemies, 'rival');
+    if (!parts.length) return '';
+    return `Home arena +${Math.round(HOME_BONUS * 100)}% stats: ${parts.join(', ')}.`;
+  })();
 
   return (
     <section className="battle" aria-label="AI battles" ref={sectionRef}>
@@ -1201,6 +1226,7 @@ export default function Battle({
 
               {!(replay && !replay.done) && !busy && !battle.done && (
                 <>
+                  {homeLine && <p className="battle-home-line">{homeLine}</p>}
                   <p className="battle-turn-note">{battle.turnNote}</p>
                   {lastLog && (
                     <p className="battle-stage-line">

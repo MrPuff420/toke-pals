@@ -3893,6 +3893,36 @@ button {
   opacity: 0.9;
 }
 .battle-stage-line b { color: var(--yellow); font-weight: 700; }
+.battle-home-flag {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--lime);
+  color: var(--ink);
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 0.54rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.battle-home-line {
+  margin: 10px auto 0;
+  max-width: 700px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--lime);
+}
+.battle-stat-card .battle-home-inline {
+  color: inherit;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .battle-details {
   margin-top: 12px;
   padding: 10px 14px;
