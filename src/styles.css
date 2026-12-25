@@ -3610,6 +3610,21 @@ button {
 .battle-burst.is-down { background: var(--ink); color: var(--lime); }
 
 /* ---------- AI battle: modes, stats, round choices and tables ---------- */
+/* Keep the live fight and the round buttons at the top of the Battle tab.
+   Card pickers, stats and care stay below the fight. */
+.battle {
+  display: flex;
+  flex-direction: column;
+}
+.battle > * { order: 6; }
+.battle > .battle-head { order: 1; }
+.battle > .battle-live,
+.battle > .battle-result { order: 2; margin-top: 0; }
+.battle > .battle-notice { order: 3; margin-top: 10px; }
+.battle > .battle-actions { order: 4; margin-top: 10px; }
+.battle > .battle-turn-note,
+.battle > .battle-compare,
+.battle > .battle-log { order: 5; }
 .battle-modes {
   display: flex;
   flex-wrap: wrap;

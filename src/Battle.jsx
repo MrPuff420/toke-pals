@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BATTLE_COOLDOWN_MINUTES, MASTERY_MAX, battleWinSeedsForLevel, levelForXp, restLabel } from './mastery.js';
 import { playSound, unlockSound, readSoundSetting, writeSoundSetting, subscribeSoundSetting } from './sound.js';
 import CarePanel from './Care.jsx';
@@ -356,6 +356,14 @@ export default function Battle({
 
   const modeInfo = BATTLE_MODES.find((item) => item.key === mode) || BATTLE_MODES[0];
   const inBattle = Boolean(battle && !battle.done);
+  const sectionRef = useRef(null);
+
+  // Bring the fight arena into view when a new battle starts.
+  useEffect(() => {
+    if (!battle?.battleId) return;
+    const arena = sectionRef.current?.querySelector('.battle-live, .battle-result');
+    arena?.scrollIntoView?.({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' });
+  }, [battle?.battleId]);
 
   // The sound switch follows the player's saved setting on this device and
   // stays in step with the Sticker Flick sound button.
@@ -742,7 +750,7 @@ export default function Battle({
   };
 
   return (
-    <section className="battle" aria-labelledby="battle-title">
+    <section className="battle" aria-labelledby="battle-title" ref={sectionRef}>
       <div className="battle-head">
         <span className="kicker">AI battles</span>
         <h2 id="battle-title">Pick your action each round. Win HSED.</h2>
