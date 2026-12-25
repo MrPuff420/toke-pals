@@ -872,7 +872,12 @@ export default function Battle({
                   <strong>{token.pal}</strong>
                   <span>
                     #{pad(token.id)} · Lv {cardInfo.level}
-                    {mode === 'squad' && squadIndex >= 0 ? ` · Squad ${squadIndex + 1}` : ''}
+                    {mode === 'squad' && squadIndex >= 0 && (
+                      <>
+                        <br />
+                        Squad {squadIndex + 1}
+                      </>
+                    )}
                     {cardCooling && mode !== 'practice' && mode !== 'daily'
                       ? ` · Resting ${restLabel(cardUntil - clock)}`
                       : ''}
