@@ -363,14 +363,38 @@ export default function Battle({
 
   const modeInfo = BATTLE_MODES.find((item) => item.key === mode) || BATTLE_MODES[0];
   const inBattle = Boolean(battle && !battle.done);
+  const showLobby = !battle && !busy;
+  const replayRunning = Boolean(replay && !replay.done);
   const sectionRef = useRef(null);
+  const lobbyScrollRef = useRef(false);
 
-  // Bring the fight arena into view when a new battle starts.
+  // Bring the arena board into view when a new fight starts.
   useEffect(() => {
-    if (!battle?.battleId) return;
-    const arena = sectionRef.current?.querySelector('.battle-live, .battle-result');
-    arena?.scrollIntoView?.({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' });
-  }, [battle?.battleId]);
+    if (!battle?.battleId || battle.done) return;
+    sectionRef.current?.querySelector('.battle-live')?.scrollIntoView?.({
+      behavior: reduceMotion() ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }, [battle?.battleId, battle?.done]);
+
+  // Bring the result into view once the last round animation has ended.
+  useEffect(() => {
+    if (!battle?.done || replayRunning || busy) return;
+    sectionRef.current?.querySelector('.battle-result')?.scrollIntoView?.({
+      behavior: reduceMotion() ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }, [battle?.done, battle?.battleId, replayRunning, busy]);
+
+  // After "Back to lobby", show the top of the lobby.
+  useEffect(() => {
+    if (!showLobby || !lobbyScrollRef.current) return;
+    lobbyScrollRef.current = false;
+    sectionRef.current?.querySelector('.battle-head')?.scrollIntoView?.({
+      behavior: reduceMotion() ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }, [showLobby]);
 
   // The sound switch follows the player's saved setting on this device and
   // stays in step with the Sticker Flick sound button.
@@ -555,6 +579,12 @@ export default function Battle({
     setReplay(null);
     setError(null);
   }, []);
+
+  const backToLobby = () => {
+    if (busy) return;
+    lobbyScrollRef.current = true;
+    resetBattle();
+  };
 
   const pickMode = (nextMode) => {
     if (inBattle) return;
@@ -763,7 +793,6 @@ export default function Battle({
       .filter((badge) => badge.earned)
       .map((badge) => badge.label)
     : [];
-  const showLobby = !battle && !busy;
   const lastLog = battle?.log?.length ? battle.log[battle.log.length - 1] : null;
 
   return (
@@ -1278,7 +1307,7 @@ export default function Battle({
                 <button
                   type="button"
                   className="btn btn-ink"
-                  onClick={() => { setError(null); resetBattle(); }}
+                  onClick={backToLobby}
                 >
                   Back to lobby
                 </button>
