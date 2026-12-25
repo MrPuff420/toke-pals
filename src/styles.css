@@ -3562,7 +3562,14 @@ button {
   justify-content: space-between;
   gap: 10px;
 }
-.battle-live-head .label { color: #6b3fb8; opacity: 1; }
+.battle-live-head .label {
+  color: #6b3fb8;
+  opacity: 1;
+  /* Balance a long label between two lines on narrow screens, so the
+     last word (like "3" in "Rival 1 of 3") is never left alone. */
+  display: inline-block;
+  text-wrap: balance;
+}
 .battle-live-head h3 {
   margin: 3px 0 0;
   font-family: var(--font-pixel);
@@ -3812,6 +3819,10 @@ button {
   .battle-panel.battle-squad { grid-template-columns: minmax(0, 1fr); }
   .battle-action { min-width: 0; flex: 1 1 100%; }
   .battle-arena-wrap > :only-child { grid-column: auto; }
+  /* In the stacked layout, show the Weekly rival or Daily panel before the
+     fixed Arena box. */
+  .battle-arena-wrap > .battle-side-panel { order: 1; }
+  .battle-arena-wrap > .battle-arena-box { order: 2; }
 }
 
 /* Arena board: a dark stage like Sticker Flick. The round buttons sit on the board. */
@@ -3903,7 +3914,8 @@ button {
   .battle-live { min-height: 0; }
   .battle-action-hero { width: 100%; min-width: 0; }
   .battle-arena-controls .battle-actions { flex-direction: column; gap: 8px; }
-  .battle-arena-controls .battle-action { width: 100%; padding: 8px 12px; }
+  .battle-arena-controls .battle-action { width: 100%; padding: 6px 12px; }
+  .battle-live .battle-callout { margin-top: 4px; }
 }
 
 /* ---------- leaderboard ---------- */
@@ -4160,7 +4172,7 @@ button {
   .battle-vs { text-align: center; }
   .battle-fighter img { width: 80px; height: 80px; }
   .battle-rival-hidden { width: 80px; height: 80px; font-size: 1.4rem; }
-  .battle-live { padding: 10px 12px; }
+  .battle-live { padding: 8px 12px; }
   .battle-live-actions { width: 100%; }
   .battle-live-actions .btn { flex: 1 1 auto; }
   .battle-vs-wrap { min-height: 20px; }
