@@ -3826,6 +3826,67 @@ button {
   .battle-arena-wrap > :only-child { grid-column: auto; }
 }
 
+/* Arena board: a dark stage like Sticker Flick. The round buttons sit on the board. */
+.battle-live {
+  background: radial-gradient(circle at 50% 15%, #3a1f7a 0%, #1b1040 58%, #12092b 100%);
+  color: var(--cream);
+  border-radius: 22px;
+  box-shadow: 8px 8px 0 var(--shadow);
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.battle-live-head .label { color: var(--yellow); }
+.battle-live-head h3 { color: var(--cream); }
+.battle-live .battle-fighter strong { color: var(--cream); }
+.battle-live .battle-fighter > span { color: #cfc3ef; }
+.battle-live .battle-fighter .battle-fighter-line { color: #b8a8e6; }
+.battle-live .battle-fighter .battle-hp-label { color: var(--cream); }
+.battle-live .battle-fighter .battle-move { color: #cfc3ef; }
+.battle-live .battle-callout { color: var(--cream); }
+.battle-live .battle-fighter img,
+.battle-live .battle-rival-hidden { box-shadow: 0 6px 0 rgba(0, 0, 0, 0.35); }
+.battle-arena-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.battle-arena-controls .battle-actions { margin-top: 0; width: 100%; }
+.battle-action-hero { min-width: 240px; }
+.battle-arena-cooldown {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #ffd35c;
+}
+.battle-rules {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 3px solid var(--ink);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--cream);
+}
+.battle-rules summary {
+  cursor: pointer;
+  font-family: var(--font-pixel);
+  font-size: 0.62rem;
+  color: var(--yellow);
+}
+.battle-rules-body { margin-top: 8px; display: grid; gap: 8px; }
+.battle-rules-body p { margin: 0; font-size: 0.8rem; line-height: 1.5; color: #cfc3ef; }
+.battle-rules-body a { color: var(--cyan); font-weight: 700; }
+@media (max-width: 760px) {
+  .battle-live { min-height: 0; }
+  .battle-action-hero { width: 100%; min-width: 0; }
+  .battle-arena-controls .battle-actions { flex-direction: column; }
+  .battle-arena-controls .battle-action { width: 100%; }
+}
+
 /* ---------- leaderboard ---------- */
 .leaderboard { max-width: 980px; margin: 0 auto; }
 .hub .hub-panel > .leaderboard { padding: 28px 0 46px; }

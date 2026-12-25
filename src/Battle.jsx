@@ -122,7 +122,7 @@ function FighterCard({ fighter, hp, art, fx = null, animKey = 0, side = 'player'
           ))}
         </span>
       )}
-      {showHp && (
+      {showHp && fighter && (
         <>
           <div className="battle-hp" aria-hidden="true">
             <div style={{ width: `${pct}%` }} />
@@ -148,6 +148,8 @@ function LiveArena({
   title,
   subtitle,
   waiting = false,
+  idle = false,
+  arenaName = null,
   player,
   playerHp,
   playerArt,
@@ -160,13 +162,17 @@ function LiveArena({
   onSkip = null,
   soundOn = true,
   onToggleSound = null,
+  children = null,
 }) {
   const label = burstLabel(fx);
+  const arenaClass = idle ? 'is-idle' : waiting ? 'is-waiting' : 'is-replaying';
   return (
-    <div className={`battle-live ${waiting ? 'is-waiting' : 'is-replaying'}`} role="status" aria-live="polite">
+    <div className={`battle-live ${arenaClass}`} role="status" aria-live="polite">
       <div className="battle-live-head">
         <div>
-          <span className="label">{title}</span>
+          <span className="label">
+            {arenaName ? `Arena · ${arenaName}${title ? ` · ${title}` : ''}` : title}
+          </span>
           <h3>{subtitle}</h3>
         </div>
         <div className="battle-live-actions">
@@ -220,6 +226,7 @@ function LiveArena({
       {callout && (
         <p key={animKey} className={`battle-callout ${waiting ? 'is-waiting' : ''}`}>{callout}</p>
       )}
+      {children && <div className="battle-arena-controls">{children}</div>}
     </div>
   );
 }
@@ -749,21 +756,22 @@ export default function Battle({
     return `Win at Lv ${info.level}: +${winReward} HSED added to your wallet seed balance, plus +${battleXp} XP${earnedBadges.length ? ' (with badge bonus)' : ''}. Rewards grow as the card levels up${nextWinReward === null ? '' : `: Lv ${info.level + 1} pays +${nextWinReward} HSED`}. Loss: no HSED and no XP.`;
   };
 
+  const idleToken = mode === 'squad' ? (squadPreview[0]?.token || selected) : selected;
+  const idleFighter = mode === 'squad' ? (squadPreview[0]?.fighter || preview) : preview;
+  const idleBadges = idleToken
+    ? (progress?.[idleToken.id]?.care?.badges || [])
+      .filter((badge) => badge.earned)
+      .map((badge) => badge.label)
+    : [];
+
   return (
     <section className="battle" aria-labelledby="battle-title" ref={sectionRef}>
       <div className="battle-head">
         <span className="kicker">AI battles</span>
         <h2 id="battle-title">Pick your action each round. Win HSED.</h2>
         <p className="section-lead">
-          Pick a card and an arena. Each round, choose Attack, Guard or your pal&apos;s Signature Move
-          (once per fight). Stats come from the card: Chill feeds HP and defense, Munchies feeds attack,
-          Zoomies feeds speed and Giggles feeds critical hit chance. Level adds 6% to stats per level.
-          Your strain adds one small effect. Your home hangout gives +{Math.round(HOME_BONUS * 100)}% to your
-          stats, and each hangout deals +10% damage to one other and -10% to the one that beats it. A win
-          pays HSED and +10 XP (care badges add +10% each). Each card rests {BATTLE_COOLDOWN_MINUTES}{' '}
-          minutes between fights. Hologram cards rest half as long, and care bond shortens the rest.
-          The level cap is {MASTERY_MAX}.{' '}
-          <a href="#chain">How card updates work →</a>
+          Pick a card and start a fight in the arena. Each round, choose Attack, Guard or your
+          Signature Move. The buttons sit on the arena board.
         </p>
       </div>
 
@@ -890,25 +898,7 @@ export default function Battle({
                     is down.
                   </p>
                 )}
-                {cooldown.cooling && (
-                  <p className="battle-cooldown" aria-live="polite">
-                    Card #{pad(cooldown.tokenId)} rests for {restLabel(cooldown.ms)} before its next battle.
-                  </p>
-                )}
-                {!address ? (
-                  <button type="button" className="btn btn-pink" onClick={() => onConnect?.()} disabled={connecting}>
-                    {connecting ? 'Connecting…' : 'Connect wallet to battle'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-pink"
-                    onClick={startFight}
-                    disabled={busy || cooldown.cooling || inBattle}
-                  >
-                    {inBattle ? 'Battle in progress' : startLabel()}
-                  </button>
-                )}
+                <p>The start button is on the arena board at the top of the tab.</p>
               </div>
             </div>
           )}
@@ -932,25 +922,6 @@ export default function Battle({
                   </ol>
                 )}
                 <p>{rewardText()}</p>
-                {cooldown.cooling && (
-                  <p className="battle-cooldown" aria-live="polite">
-                    Card #{pad(cooldown.tokenId)} rests for {restLabel(cooldown.ms)} before its next battle.
-                  </p>
-                )}
-                {!address ? (
-                  <button type="button" className="btn btn-pink" onClick={() => onConnect?.()} disabled={connecting}>
-                    {connecting ? 'Connecting…' : 'Connect wallet to battle'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-pink"
-                    onClick={startFight}
-                    disabled={busy || cooldown.cooling || inBattle || squadIds.length !== SQUAD_SIZE}
-                  >
-                    {inBattle ? 'Battle in progress' : startLabel()}
-                  </button>
-                )}
               </div>
               <div className="battle-arena-box">
                 <span className="label">Arena{mode === 'weekly' || mode === 'daily' ? ' (fixed)' : ''}</span>
@@ -1049,17 +1020,84 @@ export default function Battle({
             </div>
           )}
 
+          <details className="battle-rules">
+            <summary>How battles work</summary>
+            <div className="battle-rules-body">
+              <p>
+                Each round, choose Attack, Guard or your pal&apos;s Signature Move (once per fight).
+                Attack hits with your stats. Guard halves the next hit on your pal. Stats come from the card:
+                Chill feeds HP and defense, Munchies feeds attack, Zoomies feeds speed and Giggles feeds
+                critical hit chance. Level adds 6% to stats per level. The level cap is {MASTERY_MAX}.
+                Your strain adds one small effect.
+              </p>
+              <p>
+                Your home arena gives +{Math.round(HOME_BONUS * 100)}% to your stats. Each hangout deals +10%
+                damage to one other and -10% to the one that beats it.
+              </p>
+              <p>
+                A win pays HSED and +10 XP (care badges add +10% each). Each card rests {BATTLE_COOLDOWN_MINUTES}{' '}
+                minutes between fights. Hologram cards rest half as long, and care bond shortens the rest.
+                Care never raises battle power.{' '}
+                <a href="#chain">How card updates work →</a>
+              </p>
+            </div>
+          </details>
+
           {mode !== 'squad' && selected && !inBattle && (
             <div className="battle-care">
               <CarePanel token={selected} care={entry?.care} onCare={onCare} />
             </div>
           )}
 
-          {busy && !battle && selected && preview && (
+          {!battle && !busy && !replay && idleToken && idleFighter && (
             <LiveArena
-              title="Battle in progress"
-              subtitle="Getting the arena ready"
-              waiting
+              idle
+              title=""
+              arenaName={arenaHome}
+              subtitle={`${idleToken.pal} vs AI rival`}
+              player={{ ...idleFighter, badges: idleBadges }}
+              playerHp={idleFighter.maxHp}
+              playerArt={idleToken.image || idleToken.thumb}
+              enemy={null}
+              enemyHp={0}
+              enemyArt={null}
+              callout="Pick Attack, Guard or your Signature Move each round."
+              soundOn={soundOn}
+              onToggleSound={toggleSound}
+            >
+              {cooldown.cooling && (
+                <p className="battle-arena-cooldown" aria-live="polite">
+                  Card #{pad(cooldown.tokenId)} rests for {restLabel(cooldown.ms)} before its next battle.
+                </p>
+              )}
+              {!address ? (
+                <button
+                  type="button"
+                  className="btn btn-pink battle-action-hero"
+                  onClick={() => onConnect?.()}
+                  disabled={connecting}
+                >
+                  {connecting ? 'Connecting…' : 'Connect wallet to battle'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-pink battle-action-hero"
+                  onClick={startFight}
+                  disabled={busy || cooldown.cooling || mode === 'squad' && squadIds.length !== SQUAD_SIZE}
+                >
+                  {startLabel()}
+                </button>
+              )}
+            </LiveArena>
+          )}
+
+          {busy && !battle && selected && preview && (
+                          <LiveArena
+                title=""
+                subtitle="Getting the arena ready"
+                waiting
+                arenaName={arenaHome}
               player={{ ...preview, badges: earnedBadges.map((badge) => badge.label) }}
               playerArt={selected.image || selected.thumb}
               callout="Opening the arena. This can take a moment."
@@ -1074,6 +1112,7 @@ export default function Battle({
             <>
               <LiveArena
                 title={modeTitle()}
+                arenaName={arenaHome}
                 subtitle={replayPlayer?.pal && replayEnemy?.pal
                   ? `${replayPlayer.pal} vs ${replayEnemy.pal}`
                   : 'Battle in progress'}
@@ -1092,15 +1131,8 @@ export default function Battle({
                 onSkip={replay && !replay.done ? skipReplay : null}
                 soundOn={soundOn}
                 onToggleSound={toggleSound}
-              />
-
-              {!(replay && !replay.done) && !busy && !battle.done && (
-                <>
-                  <p className="battle-turn-note">{battle.turnNote}</p>
-                  <div className="battle-compare">
-                    <FighterStats fighter={replayPlayer} title="Your fighter" />
-                    <FighterStats fighter={replayEnemy} title="Rival" />
-                  </div>
+              >
+                {!(replay && !replay.done) && !busy && !battle.done && (
                   <div className="battle-actions" role="group" aria-label="Choose your action">
                     <button
                       type="button"
@@ -1129,6 +1161,16 @@ export default function Battle({
                       <b>{activePlayer?.moveUsed ? 'Signature Move used' : `Use ${activePlayer?.move || 'Signature Move'}`}</b>
                       <span>{activePlayer?.moveUsed ? 'Once per fight' : `${activePlayer?.moveText || 'Once per fight'} · once per fight`}</span>
                     </button>
+                  </div>
+                )}
+              </LiveArena>
+
+              {!(replay && !replay.done) && !busy && !battle.done && (
+                <>
+                  <p className="battle-turn-note">{battle.turnNote}</p>
+                  <div className="battle-compare">
+                    <FighterStats fighter={replayPlayer} title="Your fighter" />
+                    <FighterStats fighter={replayEnemy} title="Rival" />
                   </div>
                   <ol className="battle-log" aria-label="Battle log">
                     {battle.log.slice(-8).map((line, index) => (
