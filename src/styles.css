@@ -3610,21 +3610,6 @@ button {
 .battle-burst.is-down { background: var(--ink); color: var(--lime); }
 
 /* ---------- AI battle: modes, stats, round choices and tables ---------- */
-/* Keep the live fight and the round buttons at the top of the Battle tab.
-   Card pickers, stats and care stay below the fight. */
-.battle {
-  display: flex;
-  flex-direction: column;
-}
-.battle > * { order: 6; }
-.battle > .battle-head { order: 1; }
-.battle > .battle-live,
-.battle > .battle-result { order: 2; margin-top: 0; }
-.battle > .battle-notice { order: 3; margin-top: 10px; }
-.battle > .battle-actions { order: 4; margin-top: 10px; }
-.battle > .battle-turn-note,
-.battle > .battle-compare,
-.battle > .battle-log { order: 5; }
 .battle-modes {
   display: flex;
   flex-wrap: wrap;
@@ -3880,6 +3865,37 @@ button {
 .battle-rules-body { margin-top: 8px; display: grid; gap: 8px; }
 .battle-rules-body p { margin: 0; font-size: 0.8rem; line-height: 1.5; color: #cfc3ef; }
 .battle-rules-body a { color: var(--cyan); font-weight: 700; }
+.battle-lobby-start { width: 100%; }
+.battle > .battle-live,
+.battle > .battle-result { margin-top: 0; }
+.battle-stage-line {
+  margin: 10px auto 0;
+  max-width: 720px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--cream);
+  opacity: 0.9;
+}
+.battle-stage-line b { color: var(--yellow); font-weight: 700; }
+.battle-details {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 3px solid var(--ink);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--cream);
+}
+.battle-details summary {
+  cursor: pointer;
+  font-family: var(--font-pixel);
+  font-size: 0.6rem;
+  color: var(--yellow);
+}
+.battle-details .battle-compare { margin-top: 10px; }
+.battle-details .battle-log { margin-top: 10px; }
+.battle-result-actions { gap: 10px; flex-wrap: wrap; }
 @media (max-width: 760px) {
   .battle-live { min-height: 0; }
   .battle-action-hero { width: 100%; min-width: 0; }
