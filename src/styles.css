@@ -3307,7 +3307,10 @@ button {
   font-family: var(--font-mono);
   font-size: 0.56rem;
   line-height: 1.25;
-  white-space: nowrap;
+  /* Let long labels like "#001 · Lv 1 · Squad 1" wrap inside the card. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 .battle-card .battle-card-holo {
   font-family: var(--font-pixel);
