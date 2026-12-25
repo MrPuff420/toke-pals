@@ -24,6 +24,7 @@ import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createBattleManager, buildBattleFighter, simulateBattle } from '../server/battles.js';
 import {
+  BATTLE_ARENAS,
   BATTLE_WIN_XP,
   DAILY_PUZZLE_LEVEL,
   DAILY_PUZZLE_SEEDS,
@@ -1591,12 +1592,26 @@ try {
     metadataBase: PUBLIC,
     assetUrl: `${PUBLIC}/a/4.png#i`,
   };
+  battleStore.state.assets['261'] = {
+    token: 261,
+    assetId: '900261',
+    metadataBase: PUBLIC,
+    assetUrl: `${PUBLIC}/a/261.png#i`,
+  };
+  battleStore.state.assets['215'] = {
+    token: 215,
+    assetId: '900215',
+    metadataBase: PUBLIC,
+    assetUrl: `${PUBLIC}/a/215.png#i`,
+  };
   await battleStore.save();
   const battleHolder = algosdk.generateAccount().addr.toString();
   stubHoldings.set(battleHolder, [
     { assetId: 900001, amount: 1n },
     { assetId: 900004, amount: 1n },
     { assetId: 900006, amount: 1n },
+    { assetId: 900215, amount: 1n },
+    { assetId: 900261, amount: 1n },
   ]);
   const battleSeeds = createSeedKeeper({
     store: battleStore,
@@ -1640,6 +1655,8 @@ try {
   assert.equal(realLoss.player.tokenId, 1);
   assert.equal(realLoss.enemy.tokenId, 211, 'RNG picks a different AI token');
   assert.equal(realLoss.enemy.level, 1);
+  assert.equal(realLoss.player.arena, BATTLE_ARENAS[Math.floor(0.5 * BATTLE_ARENAS.length)]);
+  assert.equal(realLoss.player.homeBonus, false, 'no home bonus when the random arena does not match the hangout');
   assert.equal(realLoss.won, false);
   assert.equal(realLoss.progress.xp, 0, 'battle loss grants no XP');
   assert.equal(realLoss.progress.level, 1, 'battle loss does not raise the level');
@@ -1666,16 +1683,20 @@ try {
   assert.equal(firstBattleNote.properties.xp, 0);
   assert.equal(firstBattleNote.properties.level, 1);
 
-  // Token 6 beats AI token 211 with fixed RNG 0.5. Win gives HSED and a small XP bonus.
+  // With fixed RNG 0.5 the random arena is Arcade Alley. Token 215 is from
+  // Arcade Alley, so it gets the home bonus and beats AI token 210. A win
+  // gives HSED and a small XP bonus.
   const sentBeforeWin = sent.length;
   const realWin = await battle.fight({
     mode: 'real',
     address: battleHolder,
-    tokenId: 6,
+    tokenId: 215,
     baseUrl: PUBLIC,
   });
-  assert.equal(realWin.player.tokenId, 6);
-  assert.equal(realWin.enemy.tokenId, 211);
+  assert.equal(realWin.player.tokenId, 215);
+  assert.equal(realWin.player.arena, BATTLE_ARENAS[Math.floor(0.5 * BATTLE_ARENAS.length)]);
+  assert.equal(realWin.player.homeBonus, true, 'home bonus when the random arena matches the hangout');
+  assert.equal(realWin.enemy.tokenId, 210);
   assert.equal(realWin.won, true);
   assert.equal(realWin.progress.xp, BATTLE_WIN_XP, 'battle win grants a small XP bonus');
   assert.equal(realWin.progress.level, 1, 'battle win does not raise the level');
@@ -1690,7 +1711,7 @@ try {
   assert.equal(realWin.chain.status, 'confirmed');
   assert.equal(sent.length, sentBeforeWin + 1, 'win updates token 6 ARC-69 note');
   const winTxn = algosdk.decodeSignedTransaction(new Uint8Array(sent[sent.length - 1].blobs[0])).txn;
-  assert.equal(winTxn.assetConfig.assetIndex, 900006n);
+  assert.equal(winTxn.assetConfig.assetIndex, 900215n);
   const winNote = JSON.parse(Buffer.from(winTxn.note).toString('utf8'));
   assert.equal(winNote.properties.wins, 1);
   assert.equal(winNote.properties.losses, 0);
@@ -1704,7 +1725,7 @@ try {
   const levelSix = await battle.addXp({
     mode: 'real',
     address: battleHolder,
-    tokenId: 6,
+    tokenId: 261,
     amount: 500,
     baseUrl: PUBLIC,
   });
@@ -1712,7 +1733,7 @@ try {
   const leveledWin = await battle.fight({
     mode: 'real',
     address: battleHolder,
-    tokenId: 6,
+    tokenId: 261,
     baseUrl: PUBLIC,
   });
   assert.equal(leveledWin.won, true);
@@ -3006,6 +3027,7 @@ try {
     seeds: duelSeeds,
     now: () => duelNow,
     rng: () => 0.5,
+    arenaRng: () => 0,
   });
   // A simple player: use the Signature Move when under 60% HP, else Attack.
   const playOut = async (started, actions = []) => {
@@ -3030,6 +3052,33 @@ try {
     return last;
   };
 
+  // Random arena: the client cannot pick it. A card gets the home bonus
+  // only when its hangout matches the rolled arena.
+  const duelHome = createBattleManager({
+    store: duelStore,
+    collection,
+    algod: stubAlgod,
+    treasury,
+    config: { publicBaseUrl: PUBLIC },
+    network: config.network,
+    seeds: duelSeeds,
+    now: () => duelNow,
+    rng: () => 0,
+  });
+  const homeStart = await duelHome.startBattle({
+    address: duelOwner,
+    mode: 'practice',
+    tokenId: 1,
+    arena: 'Star Van',
+  });
+  assert.equal(homeStart.arena, BATTLE_ARENAS[0], 'the random arena ignores the requested arena');
+  assert.equal(homeStart.players[0].homeBonus, true, 'home bonus when the arena matches the hangout');
+  assert.equal(
+    homeStart.players[0].maxHp,
+    buildBattleFighter(collection.getToken(1), 1, { arena: BATTLE_ARENAS[0] }).maxHp,
+    'home arena gives +8% stats'
+  );
+
   // Practice: no rest, no HSED, no XP. Guard halves the next hit. Move works once.
   const practiceStart = await duel.startBattle({
     address: duelOwner,
@@ -3038,13 +3087,18 @@ try {
     arena: 'Couch Fort',
   });
   assert.equal(practiceStart.mode, 'practice');
-  assert.equal(practiceStart.arena, 'Couch Fort');
+  assert.equal(practiceStart.arena, BATTLE_ARENAS[0], 'the arena comes from the random roll');
   assert.ok(practiceStart.turnNote.length > 0, 'turn order is shown before the fight');
   assert.equal(practiceStart.players[0].role, 'Tank');
   assert.equal(practiceStart.enemies[0].tokenId, 211);
   assert.equal(
+    practiceStart.players[0].homeBonus,
+    true,
+    'home bonus when the random arena matches the hangout'
+  );
+  assert.equal(
     practiceStart.players[0].maxHp,
-    buildBattleFighter(collection.getToken(1), 1, { arena: 'Couch Fort' }).maxHp,
+    buildBattleFighter(collection.getToken(1), 1, { arena: practiceStart.arena }).maxHp,
     'care never changes battle power'
   );
   await assert.rejects(
@@ -3138,6 +3192,9 @@ try {
   });
   const normalEnd = await playOut(normalStart);
   assert.equal(normalEnd.done, true);
+  assert.equal(normalEnd.arena, BATTLE_ARENAS[0], 'the normal fight arena comes from the random roll');
+  assert.equal(normalEnd.players[0].tokenId, 6);
+  assert.equal(normalEnd.players[0].homeBonus, true, 'home bonus when the random arena matches the hangout');
   assert.equal(normalEnd.won, true, 'the home arena card wins the fixed test fight');
   assert.equal(normalEnd.seedReward.amount, 10, 'a Lv 1 win pays 10 HSED');
   assert.equal(normalEnd.progress.xp, 11, 'Care Pal badge adds +10% battle win XP');
@@ -3149,7 +3206,7 @@ try {
   );
   assert.equal(
     normalEnd.players[0].attack,
-    buildBattleFighter(collection.getToken(6), 1, { arena: 'Couch Fort' }).attack,
+    buildBattleFighter(collection.getToken(6), 1, { arena: normalStart.arena }).attack,
     'care does not change battle power'
   );
   assert.equal(normalEnd.chain.status, 'confirmed');

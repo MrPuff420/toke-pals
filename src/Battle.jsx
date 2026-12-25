@@ -351,7 +351,6 @@ export default function Battle({
   const [mode, setMode] = useState('normal');
   const [selectedId, setSelectedId] = useState(null);
   const [squadIds, setSquadIds] = useState([]);
-  const [arena, setArena] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [battle, setBattle] = useState(null);
@@ -545,15 +544,15 @@ export default function Battle({
     () => squadIds.map((id) => owned.find((token) => token.id === id)).filter(Boolean),
     [squadIds, owned]
   );
-  const arenaHome = mode === 'weekly' || mode === 'daily'
-    ? sideInfo?.arena || null
-    : arena || selected?.hangout || BATTLE_ARENAS[0];
+  // Weekly and Daily use a fixed arena. Other modes roll a random arena when
+  // the fight starts, so the preview shows base stats without a home bonus.
   const arenaLocked = mode === 'weekly' || mode === 'daily';
+  const fixedArena = arenaLocked ? sideInfo?.arena || null : null;
 
   const preview = useMemo(() => {
     if (!selected) return null;
-    return buildBattleFighter(selected, info.level, { arena: arenaLocked ? null : arenaHome });
-  }, [selected, info.level, arenaHome, arenaLocked]);
+    return buildBattleFighter(selected, info.level);
+  }, [selected, info.level]);
 
   const squadPreview = useMemo(
     () => squadTokens.map((token) => {
@@ -562,10 +561,10 @@ export default function Battle({
       return {
         token,
         level: cardLevel,
-        fighter: buildBattleFighter(token, cardLevel, { arena: arenaHome }),
+        fighter: buildBattleFighter(token, cardLevel),
       };
     }),
-    [squadTokens, progress, mastery, arenaHome]
+    [squadTokens, progress, mastery]
   );
 
   const cooldown = useMemo(() => {
@@ -607,12 +606,6 @@ export default function Battle({
     } else {
       setSelectedId(tokenId);
     }
-    resetBattle();
-  };
-
-  const pickArena = (nextArena) => {
-    if (inBattle || arenaLocked) return;
-    setArena(nextArena);
     resetBattle();
   };
 
@@ -694,7 +687,6 @@ export default function Battle({
       const payload = { address, mode, baseUrl: window.location.origin };
       if (mode === 'squad') payload.tokenIds = squadIds;
       else payload.tokenId = selectedId;
-      if (!arenaLocked) payload.arena = arenaHome;
       const data = await postJson('/api/battle/start', payload);
       setBattle(data);
     } catch (err) {
@@ -1006,23 +998,16 @@ export default function Battle({
                 )}
               </div>
               <div className="battle-arena-box">
-                <span className="label">Arena{mode === 'weekly' || mode === 'daily' ? ' (fixed)' : ''}</span>
-                <div className="battle-arena-pick" role="group" aria-label="Choose an arena">
-                  {BATTLE_ARENAS.map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      className={`battle-arena-btn ${arenaHome === name ? 'is-active' : ''}`}
-                      onClick={() => pickArena(name)}
-                      disabled={inBattle || arenaLocked}
-                    >
-                      {name}
-                      {selected?.hangout === name ? ' · home' : ''}
-                    </button>
-                  ))}
-                </div>
+                <span className="label">Arena · picked at random</span>
                 <p className="battle-arena-note">
-                  Home arena gives +{Math.round(HOME_BONUS * 100)}% HP, attack, defense and speed to cards from that hangout.
+                  The arena is picked at random when the fight starts. Each squad card whose hangout matches the arena gets +{Math.round(HOME_BONUS * 100)}% HP, attack, defense and speed.
+                </p>
+                {squadTokens.length > 0 && (
+                  <p className="battle-arena-note">
+                    Squad hangouts: {squadTokens.map((token) => `${token.pal} · ${token.hangout}`).join('; ')}.
+                  </p>
+                )}
+                <p className="battle-arena-note">
                   Ring: {BATTLE_ARENAS.map((name) => `${name} beats ${HANGOUT_BEATS[name]}`).join('; ')}. +10% damage to the hangout you beat, -10% to the one that beats you.
                 </p>
               </div>
@@ -1032,28 +1017,35 @@ export default function Battle({
           {(mode === 'normal' || mode === 'gauntlet' || mode === 'practice' || mode === 'weekly' || mode === 'daily') && (
             <div className="battle-panel battle-arena-wrap">
               <div className="battle-arena-box">
-                <span className="label">Arena{arenaLocked ? ' (fixed)' : ''}</span>
-                <div className="battle-arena-pick" role="group" aria-label="Choose an arena">
-                  {BATTLE_ARENAS.map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      className={`battle-arena-btn ${arenaHome === name ? 'is-active' : ''}`}
-                      onClick={() => pickArena(name)}
-                      disabled={inBattle || arenaLocked}
-                    >
-                      {name}
-                      {selected?.hangout === name ? ' · home' : ''}
-                    </button>
-                  ))}
-                </div>
+                <span className="label">{arenaLocked ? 'Arena (fixed)' : 'Arena · picked at random'}</span>
+                {arenaLocked ? (
+                  <div className="battle-arena-pick" role="group" aria-label="Fixed arena">
+                    {BATTLE_ARENAS.map((name) => (
+                      <button
+                        key={name}
+                        type="button"
+                        className={`battle-arena-btn ${fixedArena === name ? 'is-active' : ''}`}
+                        disabled
+                      >
+                        {name}
+                        {selected?.hangout === name ? ' · home' : ''}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="battle-arena-note">
+                    The arena is picked at random when the fight starts. If your card&apos;s hangout matches the arena, your card gets +{Math.round(HOME_BONUS * 100)}% HP, attack, defense and speed.
+                  </p>
+                )}
                 <p className="battle-arena-note">
-                  Home arena gives +{Math.round(HOME_BONUS * 100)}% HP, attack, defense and speed to cards from that hangout.
+                  {arenaLocked ? `Home arena gives +${Math.round(HOME_BONUS * 100)}% HP, attack, defense and speed to cards from that hangout. ` : ''}
                   Ring: {BATTLE_ARENAS.map((name) => `${name} beats ${HANGOUT_BEATS[name]}`).join('; ')}. +10% damage to the hangout you beat, -10% to the one that beats you.
                 </p>
                 {selected && (
                   <p className="battle-arena-note">
-                    Your hangout: {selected.hangout}. Your rival&apos;s hangout can change the damage by +10% or -10%.
+                    {arenaLocked
+                      ? `Your hangout: ${selected.hangout}. Your rival's hangout can change the damage by +10% or -10%.`
+                      : `Your card's home arena: ${selected.hangout}. It gets the bonus only when the random arena matches it.`}
                   </p>
                 )}
               </div>
@@ -1113,8 +1105,10 @@ export default function Battle({
                 Your strain adds one small effect.
               </p>
               <p>
-                Your home arena gives +{Math.round(HOME_BONUS * 100)}% to your stats. Each hangout deals +10%
-                damage to one other and -10% to the one that beats it.
+                Fight, Gauntlet, Squad and Practice pick the arena at random when the fight starts. If your
+                card&apos;s hangout matches the arena, your card gets +{Math.round(HOME_BONUS * 100)}% HP, attack,
+                defense and speed. The Weekly rival fights at its own hangout, and the Daily puzzle uses one arena
+                for everyone. Each hangout deals +10% damage to one other and -10% to the one that beats it.
               </p>
               <p>
                 A win pays HSED and +10 XP (care badges add +10% each). Each card rests {BATTLE_COOLDOWN_MINUTES}{' '}
@@ -1139,7 +1133,7 @@ export default function Battle({
               title=""
               subtitle="Getting the arena ready"
               waiting
-              arenaName={arenaHome}
+              arenaName={fixedArena}
               player={{ ...idleFighter, badges: idleBadges }}
               playerArt={idleToken.image || idleToken.thumb}
               callout="Opening the arena. This can take a moment."
@@ -1152,7 +1146,7 @@ export default function Battle({
             <>
               <LiveArena
                 title={modeTitle()}
-                arenaName={arenaHome}
+                arenaName={battle.arena}
                 subtitle={replayPlayer?.pal && replayEnemy?.pal
                   ? `${replayPlayer.pal} vs ${replayEnemy.pal}`
                   : 'Battle in progress'}

@@ -266,6 +266,9 @@ export function createBattleManager({
   notifier = null,
   now = () => Date.now(),
   rng = () => crypto.randomInt(0, 1_000_000) / 1_000_000,
+  // Optional separate roll for the random arena. Tests can fix it while
+  // keeping round rolls deterministic.
+  arenaRng = null,
   royalRng = null,
   chainRetryDelays = CHAIN_RETRY_DELAYS_MS,
 }) {
@@ -1047,7 +1050,6 @@ export function createBattleManager({
     tokenIds: rawTokenIds,
     baseUrl,
     mode: rawMode,
-    arena: rawArena,
   }) {
     const mode = rawMode === undefined || rawMode === null || rawMode === '' ? 'normal' : String(rawMode);
     if (!BATTLE_MODE_KEYS.includes(mode)) {
@@ -1110,15 +1112,9 @@ export function createBattleManager({
       }
 
       const week = royalWeekInfo(at);
-      const pickedArena =
-        mode === 'weekly' || mode === 'daily'
-          ? null
-          : BATTLE_ARENAS.includes(rawArena)
-            ? rawArena
-            : collection.getToken(ids[0]).hangout;
       const levels = ids.map((id) => levelForCard(id));
       let enemyDefs = [];
-      let finalArena = pickedArena;
+      let finalArena = null;
       let rngCount = 0;
       let day = null;
       if (mode === 'daily') {
@@ -1163,6 +1159,13 @@ export function createBattleManager({
             level: Math.max(1, Math.min(MASTERY_MAX, baseLevel + offset)),
           },
         ];
+      }
+      // Fight, Gauntlet, Squad and Practice pick the arena at random. The
+      // player cannot pick it. Cards get the home bonus only when their
+      // hangout matches the rolled arena.
+      if (!finalArena) {
+        const arenaRoll = Math.floor((arenaRng || rng)() * BATTLE_ARENAS.length);
+        finalArena = BATTLE_ARENAS[Math.min(BATTLE_ARENAS.length - 1, Math.max(0, arenaRoll))];
       }
       if (!enemyDefs.length) {
         throw new AppError(503, 'No rival card is free right now.', 'NO_RIVAL');
