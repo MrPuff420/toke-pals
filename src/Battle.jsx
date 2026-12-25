@@ -368,33 +368,37 @@ export default function Battle({
   const sectionRef = useRef(null);
   const lobbyScrollRef = useRef(false);
 
+  // Scroll an element of the Battle tab into view, clear of the sticky header.
+  const scrollBattleTo = useCallback((selector) => {
+    const target = sectionRef.current?.querySelector(selector);
+    if (!target) return;
+    const header = document.querySelector('.topbar');
+    const headerBottom = header ? Math.max(0, header.getBoundingClientRect().bottom) : 0;
+    const top = target.getBoundingClientRect().top + window.scrollY - headerBottom - 6;
+    window.scrollTo({
+      top: Math.max(0, Math.round(top)),
+      behavior: reduceMotion() ? 'auto' : 'smooth',
+    });
+  }, []);
+
   // Bring the arena board into view when a new fight starts.
   useEffect(() => {
     if (!battle?.battleId || battle.done) return;
-    sectionRef.current?.querySelector('.battle-live')?.scrollIntoView?.({
-      behavior: reduceMotion() ? 'auto' : 'smooth',
-      block: 'start',
-    });
-  }, [battle?.battleId, battle?.done]);
+    scrollBattleTo('.battle-live');
+  }, [battle?.battleId, battle?.done, scrollBattleTo]);
 
   // Bring the result into view once the last round animation has ended.
   useEffect(() => {
     if (!battle?.done || replayRunning || busy) return;
-    sectionRef.current?.querySelector('.battle-result')?.scrollIntoView?.({
-      behavior: reduceMotion() ? 'auto' : 'smooth',
-      block: 'start',
-    });
-  }, [battle?.done, battle?.battleId, replayRunning, busy]);
+    scrollBattleTo('.battle-result');
+  }, [battle?.done, battle?.battleId, replayRunning, busy, scrollBattleTo]);
 
   // After "Back to lobby", show the top of the lobby.
   useEffect(() => {
     if (!showLobby || !lobbyScrollRef.current) return;
     lobbyScrollRef.current = false;
-    sectionRef.current?.querySelector('.battle-head')?.scrollIntoView?.({
-      behavior: reduceMotion() ? 'auto' : 'smooth',
-      block: 'start',
-    });
-  }, [showLobby]);
+    scrollBattleTo('.battle-head');
+  }, [showLobby, scrollBattleTo]);
 
   // The sound switch follows the player's saved setting on this device and
   // stays in step with the Sticker Flick sound button.

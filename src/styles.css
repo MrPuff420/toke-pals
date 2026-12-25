@@ -3868,10 +3868,6 @@ button {
 .battle-lobby-start { width: 100%; }
 .battle > .battle-live,
 .battle > .battle-result { margin-top: 0; }
-/* Keep the lobby top, arena board and result clear of the sticky header. */
-.battle-head,
-.battle-live,
-.battle-result { scroll-margin-top: 84px; }
 .battle-stage-line {
   margin: 10px auto 0;
   max-width: 720px;
@@ -3901,9 +3897,6 @@ button {
 .battle-details .battle-log { margin-top: 10px; }
 .battle-result-actions { gap: 10px; flex-wrap: wrap; }
 @media (max-width: 760px) {
-  .battle-head,
-  .battle-live,
-  .battle-result { scroll-margin-top: 72px; }
   .battle-live { min-height: 0; }
   .battle-action-hero { width: 100%; min-width: 0; }
   .battle-arena-controls .battle-actions { flex-direction: column; gap: 8px; }
@@ -4160,14 +4153,14 @@ button {
   .battle-selected { grid-template-columns: 90px minmax(0, 1fr); gap: 10px; padding: 12px; }
   .battle-selected-art { width: 90px; height: 90px; }
   .battle-stats { grid-template-columns: minmax(0, 1fr); }
-  .battle-versus { grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 6px 0 4px; }
+  .battle-versus { grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 4px 0 2px; }
   .battle-vs { text-align: center; }
-  .battle-fighter img { width: 84px; height: 84px; }
-  .battle-rival-hidden { width: 84px; height: 84px; font-size: 1.5rem; }
+  .battle-fighter img { width: 80px; height: 80px; }
+  .battle-rival-hidden { width: 80px; height: 80px; font-size: 1.4rem; }
   .battle-live { padding: 10px 12px; }
   .battle-live-actions { width: 100%; }
   .battle-live-actions .btn { flex: 1 1 auto; }
-  .battle-vs-wrap { min-height: 24px; }
+  .battle-vs-wrap { min-height: 20px; }
   .battle-gain { text-align: left; }
   .battle-result-actions .btn { width: 100%; }
 }
