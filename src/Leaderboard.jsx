@@ -88,8 +88,9 @@ export default function Leaderboard({ tokens = [], config = null, address = null
         <span className="kicker">Leaderboard</span>
         <h2 id="leaders-title">Top cards and their wallet holders.</h2>
         <p className="section-lead">
-          Cards are ranked by Mastery XP from Sticker Fling and AI battles. Each card shows the wallet
-          that holds it on chain now. Wallets are ranked by the total XP of their cards.
+          Cards are ranked by Mastery XP from Sticker Fling and AI battles, on the site or in Discord.
+          Each card shows the wallet that holds it on chain now. Wallets are ranked by the total XP of
+          their cards.
         </p>
         <button
           type="button"

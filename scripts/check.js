@@ -23,6 +23,7 @@ import { createMinter, creditPodTreat, tokensFromAssetHoldings } from '../server
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createBattleManager, buildBattleFighter, simulateBattle } from '../server/battles.js';
+import { createDiscordCommands, BATTLE_COMMAND } from '../server/discordCommands.js';
 import {
   BATTLE_ARENAS,
   BATTLE_WIN_XP,
@@ -69,6 +70,13 @@ const treasury = { address: treasuryAccount.addr.toString(), sk: treasuryAccount
 const mnemonic = algosdk.secretKeyToMnemonic(treasuryAccount.sk);
 const buyerAccount = algosdk.generateAccount();
 const buyer = buyerAccount.addr.toString();
+// Throwaway Discord signing key and app id for the interaction checks.
+const discordKeys = crypto.generateKeyPairSync('ed25519');
+const TEST_DISCORD_PUBLIC_HEX = discordKeys.publicKey
+  .export({ format: 'der', type: 'spki' })
+  .subarray(-32)
+  .toString('hex');
+const TEST_DISCORD_APP_ID = '123456789012345678';
 
 const cleanEnv = {
   ALGORAND_NETWORK: 'testnet',
@@ -84,6 +92,10 @@ const cleanEnv = {
   ALGOD_SERVER: '',
   ALGOD_TOKEN: '',
   ALGOD_PORT: '',
+  DISCORD_PUBLIC_KEY: TEST_DISCORD_PUBLIC_HEX,
+  DISCORD_APPLICATION_ID: TEST_DISCORD_APP_ID,
+  DISCORD_BOT_TOKEN: '',
+  DISCORD_GUILD_ID: '',
 };
 
 const runtime = await buildRuntime({ env: { ...process.env, ...cleanEnv }, stateFile });
@@ -3371,6 +3383,258 @@ try {
   assert.equal(dailyRepeatEnd.won, true, 'the same puzzle gives the same rolls');
   assert.equal(dailyRepeatEnd.seedReward.amount, 0, 'the daily HSED prize pays once per UTC day');
   pass('daily puzzle: same rivals and rolls for all, score table, one HSED prize per UTC day, no rest');
+
+  // Discord /battle: signed slash command, Attack/Guard/Signature Move
+  // buttons, private refusals, and the win shows on the website leaderboard.
+  const discordPatches = [];
+  const discordFetch = async (url, options = {}) => {
+    discordPatches.push({
+      url: String(url),
+      method: options.method || 'GET',
+      headers: options.headers || {},
+      body: options.body ? JSON.parse(options.body) : null,
+    });
+    return { ok: true, status: 200, json: async () => ({}), text: async () => '{}' };
+  };
+  const quietLog = { warn() {}, log() {} };
+  const discord = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: '',
+    guildId: '',
+    battles: duel,
+    publicBaseUrl: PUBLIC,
+    fetchImpl: discordFetch,
+    log: quietLog,
+    now: () => duelNow,
+  });
+  assert.equal(discord.enabled, true);
+  assert.equal(discord.canRegister, false);
+  assert.equal(await discord.registerCommands(), false, 'no bot token makes no Discord command call');
+  assert.equal(discordPatches.length, 0);
+  const signed = (payload) => {
+    const rawBody = Buffer.from(JSON.stringify(payload));
+    const timestamp = String(Math.floor(duelNow / 1000));
+    const signature = crypto
+      .sign(null, Buffer.concat([Buffer.from(timestamp), rawBody]), discordKeys.privateKey)
+      .toString('hex');
+    return { signature, timestamp, rawBody };
+  };
+  const ping = discord.handleInteraction(signed({ type: 1 }));
+  assert.equal(ping.status, 200);
+  assert.deepEqual(ping.body, { type: 1 }, 'Discord PING answers with PONG');
+  const badPing = discord.handleInteraction({
+    signature: '00'.repeat(64),
+    timestamp: '1',
+    rawBody: Buffer.from('{"type":1}'),
+  });
+  assert.equal(badPing.status, 401, 'a bad signature is rejected');
+
+  // Reset card 6 to Lv 1 so the fixed rolls match the normal test win.
+  duelNow += 1;
+  duelStore.state.progress['6'] = {
+    xp: 0,
+    wins: 0,
+    losses: 0,
+    streak: 0,
+    bestStreak: 0,
+    levelsGained: 0,
+    battleCooldownUntil: 0,
+  };
+  await duelStore.save();
+  const discordUser = '555000111222333444';
+  const startAck = discord.handleInteraction(
+    signed({
+      type: 2,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'interaction-start-token',
+      member: { user: { id: discordUser } },
+      data: {
+        name: 'battle',
+        options: [
+          { name: 'card', type: 4, value: 6 },
+          { name: 'wallet', type: 3, value: duelOwner },
+        ],
+      },
+    })
+  );
+  assert.equal(startAck.status, 200);
+  assert.deepEqual(startAck.body, { type: 5 }, 'the slash command is deferred while ownership is checked');
+  await startAck.done;
+  const startPatch = discordPatches.at(-1);
+  assert.equal(startPatch.method, 'PATCH');
+  assert.equal(
+    startPatch.url,
+    `https://discord.com/api/v10/webhooks/${TEST_DISCORD_APP_ID}/interaction-start-token/messages/@original`
+  );
+  assert.equal(startPatch.body.components.length, 1);
+  const buttons = startPatch.body.components[0].components;
+  assert.deepEqual(
+    buttons.map((button) => button.label),
+    ['Attack', 'Guard', 'Signature Move']
+  );
+  const startText = JSON.stringify(startPatch.body);
+  assert.ok(!startText.includes(duelOwner), 'Discord battle messages never show wallet addresses');
+  assert.ok(startText.includes(`${PUBLIC}/play`), 'the battle message links to the game');
+  assert.ok(startText.includes('Couch Fort'), 'the battle message shows the random arena');
+  const battleId = buttons[0].custom_id.split(':').pop();
+  const attackId = `tp:b:a:${battleId}`;
+  assert.equal(buttons[0].custom_id, attackId);
+
+  // Another Discord user cannot use the buttons.
+  const beforeIntruder = discordPatches.length;
+  const intruder = discord.handleInteraction(
+    signed({
+      type: 3,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'interaction-intruder-token',
+      member: { user: { id: '999000111222333444' } },
+      data: { custom_id: attackId },
+    })
+  );
+  assert.equal(intruder.status, 200);
+  assert.equal(intruder.body.type, 4);
+  assert.equal(intruder.body.data.flags, 64, 'a refused click gets a private notice');
+  assert.equal(intruder.done, null);
+  assert.equal(discordPatches.length, beforeIntruder, 'a refused click does not edit the battle message');
+  // Website API cannot act on a Discord battle either.
+  await assert.rejects(
+    () => duel.actBattle({ address: duelOwner, battleId, action: 'attack' }),
+    (err) => err.code === 'NOT_OWNER',
+    'a Discord battle only takes actions from its Discord owner'
+  );
+
+  // Play the fight with the buttons until it ends.
+  let clickCount = 0;
+  let finalPatch = null;
+  while (clickCount < 60) {
+    clickCount += 1;
+    const record = duelStore.state.battles[battleId];
+    if (!record || record.done) {
+      finalPatch = discordPatches.at(-1).body;
+      break;
+    }
+    const lead = record.players[record.playerIndex];
+    const wantMove = lead.hp < lead.maxHp * 0.6 && !lead.moveUsed && lead.moveKey;
+    const code = wantMove ? 'm' : 'a';
+    const clickAck = discord.handleInteraction(
+      signed({
+        type: 3,
+        application_id: TEST_DISCORD_APP_ID,
+        token: `interaction-click-${clickCount}`,
+        member: { user: { id: discordUser } },
+        data: { custom_id: `tp:b:${code}:${battleId}` },
+      })
+    );
+    assert.equal(clickAck.status, 200);
+    assert.deepEqual(clickAck.body, { type: 6 }, 'a button click updates the message after the round');
+    await clickAck.done;
+  }
+  assert.ok(finalPatch, 'the fight ends through buttons');
+  assert.equal(finalPatch.components.length, 0, 'buttons go away when the fight is over');
+  const finalText = JSON.stringify(finalPatch);
+  assert.ok(/Victory for Shroomie/.test(finalText), 'the result shows the win');
+  assert.ok(/\+11 XP/.test(finalText), 'the result shows the battle XP');
+  assert.ok(/\+10 HSED seeds/.test(finalText), 'the result shows the HSED seed reward');
+  assert.ok(!finalText.includes(duelOwner), 'the result hides the wallet address');
+  assert.ok(finalText.includes(`${PUBLIC}/play`), 'the result links to the game');
+  assert.ok(!/https?:\/\/(?!nugz\.test)/.test(finalText), 'the result has no node links or other URLs');
+  assert.equal(duelStore.state.progress['6'].wins, 1, 'the Discord win is saved on the card');
+  assert.equal(duelStore.state.progress['6'].xp, 11);
+  // A finished battle button gives a private notice and changes nothing.
+  const stale = discord.handleInteraction(
+    signed({
+      type: 3,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'interaction-stale-token',
+      member: { user: { id: discordUser } },
+      data: { custom_id: attackId },
+    })
+  );
+  assert.equal(stale.body.type, 4);
+  assert.equal(stale.body.data.flags, 64, 'a finished battle button answers in private');
+
+  // The win shows on the website leaderboard (card and wallet).
+  duelStore.state.mints.real.push({ token: 6, owner: duelOwner, assetId: '920006' });
+  await duelStore.save();
+  const websiteBoard = await duel.leaderboard();
+  const discordCard = websiteBoard.cards.find((card) => card.tokenId === 6);
+  assert.ok(discordCard, 'a Discord battle win shows on the website card leaderboard');
+  assert.equal(discordCard.wins, 1);
+  assert.equal(discordCard.xp, 11);
+  assert.equal(discordCard.holder, duelOwner);
+  const discordWallet = websiteBoard.wallets.find((wallet) => wallet.address === duelOwner);
+  assert.ok(discordWallet, 'a Discord battle win shows on the website wallet leaderboard');
+  assert.equal(discordWallet.wins, 1);
+  assert.equal(discordWallet.xp, 11);
+
+  // Command registration sends one PUT with the /battle definition.
+  const regCalls = [];
+  const registrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    battles: duel,
+    fetchImpl: async (url, options = {}) => {
+      regCalls.push({
+        url: String(url),
+        method: options.method,
+        headers: options.headers || {},
+        body: options.body,
+      });
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
+    },
+    log: quietLog,
+  });
+  assert.equal(registrar.canRegister, true);
+  assert.equal(await registrar.registerCommands(), true);
+  assert.equal(regCalls.length, 1);
+  assert.equal(regCalls[0].method, 'PUT');
+  assert.equal(
+    regCalls[0].url,
+    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
+  );
+  assert.equal(regCalls[0].headers.Authorization, 'Bearer test-bot-token');
+  const registered = JSON.parse(regCalls[0].body);
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].name, BATTLE_COMMAND.name);
+  assert.deepEqual(registered[0].options.map((opt) => opt.name), ['card', 'wallet']);
+
+  // HTTP endpoint: PING passes Discord signature checks, bad signatures fail.
+  const httpSigned = (payload, key = discordKeys.privateKey) => {
+    const raw = JSON.stringify(payload);
+    const timestamp = String(Math.floor(duelNow / 1000));
+    const signature = crypto
+      .sign(null, Buffer.concat([Buffer.from(timestamp), Buffer.from(raw)]), key)
+      .toString('hex');
+    return { raw, timestamp, signature };
+  };
+  const httpPing = httpSigned({ type: 1 });
+  const httpPingRes = await fetch(`${base}/api/discord/interactions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Signature-Ed25519': httpPing.signature,
+      'X-Signature-Timestamp': httpPing.timestamp,
+    },
+    body: httpPing.raw,
+  });
+  assert.equal(httpPingRes.status, 200);
+  assert.deepEqual(await httpPingRes.json(), { type: 1 }, 'the HTTP endpoint answers signed Discord PING');
+  const wrongKeys = crypto.generateKeyPairSync('ed25519');
+  const httpBad = httpSigned({ type: 1 }, wrongKeys.privateKey);
+  const httpBadRes = await fetch(`${base}/api/discord/interactions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Signature-Ed25519': httpBad.signature,
+      'X-Signature-Timestamp': httpBad.timestamp,
+    },
+    body: httpBad.raw,
+  });
+  assert.equal(httpBadRes.status, 401, 'the HTTP endpoint rejects bad Discord signatures');
+  pass('Discord /battle: signed slash command, Attack/Guard/Move buttons, private refusals, win shows on website leaderboard');
 
   // A quota-limited node is skipped, and later calls go straight to the backup.
   let quotaHits = 0;

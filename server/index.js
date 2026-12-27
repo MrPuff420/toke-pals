@@ -22,6 +22,7 @@ import { createBattleManager, BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL } from
 import { createSeedKeeper } from './seeds.js';
 import { createStore, createUpstashRemote } from './store.js';
 import { createDiscordNotifier, runDiscordSchedule, DISCORD_SCHEDULE_MS } from './discord.js';
+import { createDiscordCommands } from './discordCommands.js';
 
 // A buyer pays the price, locks 0.1 ALGO as the NFT min balance, and pays
 // 0.002 ALGO in network fees for the payment and the opt-in.
@@ -100,7 +101,16 @@ function requestBaseUrl(req, config, suppliedBase) {
   return normalized;
 }
 
-export function createApp({ config, collection, minter, algod, seeds, battles, store }) {
+export function createApp({
+  config,
+  collection,
+  minter,
+  algod,
+  seeds,
+  battles,
+  store,
+  discordCommands = null,
+}) {
   const app = express();
   // Remember the public origin that the browser reports when PUBLIC_BASE_URL
   // is not set. The reverse proxy may rewrite Host to an internal address.
@@ -108,7 +118,14 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
   const distDir = path.join(config.root || ROOT, 'dist');
   app.disable('x-powered-by');
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '256kb' }));
+  app.use(
+    express.json({
+      limit: '256kb',
+      verify: (req, res, buf) => {
+        req.rawBody = buf;
+      },
+    })
+  );
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -681,6 +698,24 @@ export function createApp({ config, collection, minter, algod, seeds, battles, s
     });
   });
 
+  // ----- Discord /battle slash command and buttons -----
+  app.post('/api/discord/interactions', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!discordCommands || !discordCommands.enabled) {
+      return res.status(503).json({
+        error: { code: 'DISCORD_OFF', message: 'Discord commands are not set up.' },
+      });
+    }
+    const result = discordCommands.handleInteraction({
+      signature: req.get('X-Signature-Ed25519') || '',
+      timestamp: req.get('X-Signature-Timestamp') || '',
+      rawBody: req.rawBody || Buffer.alloc(0),
+    });
+    res.status(result.status).json(result.body);
+    // Discord gets the quick answer first; the battle result is sent after.
+    if (result.done) result.done.catch(() => {});
+  });
+
   // ----- 404 for unknown API routes -----
   app.use('/api', (req, res) => {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'API route not found.' } });
@@ -767,8 +802,28 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     indexer,
     notifier,
   });
-  const app = createApp({ config, collection, minter, algod, seeds, battles, store });
-  return { config, collection, algod, store, minter, seeds, battles, app, treasury, notifier };
+  const discordCommands = createDiscordCommands({
+    publicKey: config.discordPublicKey,
+    applicationId: config.discordApplicationId,
+    botToken: config.discordBotToken,
+    guildId: config.discordGuildId,
+    battles,
+    publicBaseUrl: config.publicBaseUrl,
+  });
+  const app = createApp({ config, collection, minter, algod, seeds, battles, store, discordCommands });
+  return {
+    config,
+    collection,
+    algod,
+    store,
+    minter,
+    seeds,
+    battles,
+    app,
+    treasury,
+    notifier,
+    discordCommands,
+  };
 }
 
 function loadDotEnvIfPresent() {
@@ -782,7 +837,8 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv
 if (isMain) {
   loadDotEnvIfPresent();
   const runtime = await buildRuntime();
-  const { config, app, store, minter, treasury, collection, battles, notifier } = runtime;
+  const { config, app, store, minter, treasury, collection, battles, notifier, discordCommands } =
+    runtime;
   app.listen(config.port, '0.0.0.0', () => {
     console.log(`Toke Pals minter running at http://localhost:${config.port}`);
     console.log(`Network: ${config.network.label} (${config.network.algodServer})`);
@@ -803,6 +859,10 @@ if (isMain) {
       console.warn('[royal] startup finalize failed:', err?.message || err);
     }
   });
+  // Register the /battle slash command when Discord bot settings are set.
+  if (discordCommands.canRegister) {
+    discordCommands.registerCommands().catch(() => {});
+  }
   // Discord news posts that depend on the clock: daily sale recap and the
   // Monday leaderboard. Skipped when DISCORD_WEBHOOK_URL is not set.
   if (notifier.enabled) {

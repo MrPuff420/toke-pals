@@ -168,6 +168,12 @@ export function loadConfig(env = process.env) {
     publicBaseUrl: cleanUrl(env.PUBLIC_BASE_URL),
     // Discord webhook for game news posts. Empty or invalid means no posts.
     discordWebhookUrl: cleanEnvValue(env.DISCORD_WEBHOOK_URL),
+    // Discord bot for the /battle slash command. The public key verifies
+    // incoming interactions. The app id and bot token register the command.
+    discordPublicKey: cleanEnvValue(env.DISCORD_PUBLIC_KEY),
+    discordApplicationId: cleanEnvValue(env.DISCORD_APPLICATION_ID),
+    discordBotToken: cleanEnvValue(env.DISCORD_BOT_TOKEN),
+    discordGuildId: cleanEnvValue(env.DISCORD_GUILD_ID),
     treasuryMnemonic: String(env.TREASURY_MNEMONIC || '').trim(),
     salePriceMicroAlgos: parsePrice(env.SALE_PRICE_MICRO_ALGOS),
     // Seed token: 1 game seed = 1 seed token. A withdrawal needs at least

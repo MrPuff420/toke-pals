@@ -1050,6 +1050,7 @@ export function createBattleManager({
     tokenIds: rawTokenIds,
     baseUrl,
     mode: rawMode,
+    discordUserId = null,
   }) {
     const mode = rawMode === undefined || rawMode === null || rawMode === '' ? 'normal' : String(rawMode);
     if (!BATTLE_MODE_KEYS.includes(mode)) {
@@ -1179,6 +1180,7 @@ export function createBattleManager({
       const record = {
         id: crypto.randomUUID(),
         address: owner,
+        discordUserId: discordUserId ? String(discordUserId).trim().slice(0, 64) : null,
         mode,
         arena: finalArena,
         tokenIds: ids,
@@ -1346,7 +1348,13 @@ export function createBattleManager({
   }
 
   /** Play one round action (attack, guard or move) in an active battle. */
-  async function actBattle({ address, battleId, action: rawAction, baseUrl }) {
+  async function actBattle({
+    address,
+    battleId,
+    action: rawAction,
+    baseUrl,
+    discordUserId = null,
+  }) {
     const owner = String(address || '').trim();
     const id = String(battleId || '');
     const action = String(rawAction || '');
@@ -1363,6 +1371,9 @@ export function createBattleManager({
       }
       if (record.address !== owner) {
         throw new AppError(403, 'This battle belongs to another wallet.', 'NOT_OWNER');
+      }
+      if (record.discordUserId && record.discordUserId !== String(discordUserId || '').trim()) {
+        throw new AppError(403, 'This battle belongs to another player.', 'NOT_OWNER');
       }
       if (record.done) {
         throw new AppError(409, 'This battle is already over.', 'BATTLE_DONE');
@@ -1449,6 +1460,37 @@ export function createBattleManager({
       };
     }
     return { ...publicBattle(record), action, before, lines, ...extras };
+  }
+
+  /** True only for the Discord user who started an active Discord battle. */
+  function canActInDiscord({ battleId, discordUserId }) {
+    const id = String(battleId || '');
+    const userId = String(discordUserId || '').trim();
+    const record = store.state.battles?.[id];
+    return Boolean(
+      record && !record.done && record.discordUserId && userId && record.discordUserId === userId
+    );
+  }
+
+  /** Play one Discord button action. Other Discord users cannot use the battle. */
+  async function actDiscordBattle({ battleId, action, discordUserId, baseUrl }) {
+    const id = String(battleId || '');
+    const userId = String(discordUserId || '').trim();
+    if (!userId) {
+      throw new AppError(400, 'Discord user is missing.', 'BAD_DISCORD_USER');
+    }
+    const info = await store.withLock(() => {
+      const item = store.state.battles?.[id];
+      if (!item) return { found: false };
+      return { found: true, address: item.address, discordUserId: item.discordUserId || null };
+    });
+    if (!info.found) {
+      throw new AppError(404, 'This battle was not found. Start a new fight.', 'BATTLE_NOT_FOUND');
+    }
+    if (info.discordUserId !== userId) {
+      throw new AppError(403, 'This battle belongs to another player.', 'NOT_OWNER');
+    }
+    return actBattle({ address: info.address, battleId: id, action, baseUrl, discordUserId: userId });
   }
 
   /** Single-card quick fight, played to the end with Attack each round. */
@@ -2508,6 +2550,8 @@ export function createBattleManager({
     podCare,
     startBattle,
     actBattle,
+    actDiscordBattle,
+    canActInDiscord,
     fight,
     weeklyState,
     dailyState,
