@@ -28,7 +28,6 @@ import {
   BATTLE_COMMAND,
   cleanBotToken,
   describeBotToken,
-  tokenFingerprint,
 } from '../server/discordCommands.js';
 import {
   BATTLE_ARENAS,
@@ -3431,9 +3430,6 @@ try {
     describeBotToken({ token: 'not-a-token', applicationId: TEST_DISCORD_APP_ID }),
     /does not look like a bot token/
   );
-  assert.equal(tokenFingerprint(sampleToken), tokenFingerprint(sampleToken), 'fingerprint is stable');
-  assert.notEqual(tokenFingerprint(sampleToken), tokenFingerprint('other'), 'fingerprint differs for other values');
-  assert.equal(tokenFingerprint(''), 'none');
   assert.equal(await discord.registerCommands(), false, 'no bot token makes no Discord command call');
   assert.equal(discordPatches.length, 0);
   const signed = (payload) => {

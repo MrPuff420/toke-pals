@@ -23,14 +23,6 @@ const HEX64 = /^[0-9a-f]{64}$/i;
 const HEX128 = /^[0-9a-f]{128}$/i;
 const SNOWFLAKE = /^\d{17,20}$/;
 const TOKEN_JUNK = /[^A-Za-z0-9._+/-]/g;
-const AUTH_MARK = 'bot-auth-2';
-
-/** Short safe fingerprint of the token, to compare values across resets. */
-export function tokenFingerprint(value) {
-  const text = String(value || '');
-  if (!text) return 'none';
-  return crypto.createHash('sha256').update(text).digest('hex').slice(0, 8);
-}
 
 /**
  * Clean a pasted Discord bot token for mobile copies: drop a "Bot " prefix
@@ -300,29 +292,16 @@ export function createDiscordCommands({
     return baseUrlOf(publicBaseUrl);
   }
 
-  /** Safe check of the bot token itself. Never logs the token. */
-  async function probeToken() {
+  /** True when Discord accepts the bot token on GET /users/@me. */
+  async function tokenAccepted() {
     try {
       const response = await request(`${DISCORD_API}/users/@me`, {
         method: 'GET',
         headers: { Authorization: `Bot ${token}` },
       });
-      if (response?.ok) {
-        let body = null;
-        try {
-          body = await response.json();
-        } catch {
-          body = null;
-        }
-        const botId = String(body?.id || '');
-        if (SNOWFLAKE.test(botId) && botId !== appId) {
-          return `token is for app ${botId}, not ${appId}`;
-        }
-        return 'token is valid';
-      }
-      return `token rejected by Discord (${response?.status})`;
+      return Boolean(response?.ok);
     } catch {
-      return 'token check failed';
+      return false;
     }
   }
 
@@ -396,20 +375,22 @@ export function createDiscordCommands({
           let hint = '';
           if (response?.status === 401 || response?.status === 403) {
             const issue = describeBotToken({ token, applicationId: appId, publicKey: key });
-            const probe = await probeToken();
-            hint =
-              issue === 'ok'
-                ? ` | DISCORD_BOT_TOKEN ${issue} (fp ${tokenFingerprint(token)}, ${probe}), but Discord refused the command.`
-                : ` | DISCORD_BOT_TOKEN ${issue}.`;
+            if (issue !== 'ok') {
+              hint = ` | DISCORD_BOT_TOKEN ${issue}.`;
+            } else if (await tokenAccepted()) {
+              hint = ' | Discord accepts the bot token, but refused this command. Check DISCORD_APPLICATION_ID.';
+            } else {
+              hint = ' | Discord does not accept the bot token. Reset it on the Bot page and save the full new value in Render.';
+            }
           }
           log.warn?.(
-            `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint} [${AUTH_MARK}]`
+            `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint}`
           );
         }
         return false;
       }
       if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
-        log.log?.(`[discord] /battle command registered (fp ${tokenFingerprint(token)}) [${AUTH_MARK}]`);
+        log.log?.('[discord] /battle command registered');
       }
       return true;
     } catch (err) {
