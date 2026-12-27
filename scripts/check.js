@@ -25,6 +25,7 @@ import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createBattleManager, buildBattleFighter, simulateBattle } from '../server/battles.js';
 import {
   createDiscordCommands,
+  buildBattleMessage,
   BATTLE_COMMAND,
   cleanBotToken,
   describeBotToken,
@@ -3408,7 +3409,7 @@ try {
     botToken: '',
     guildId: '',
     battles: duel,
-    publicBaseUrl: PUBLIC,
+    gameBaseUrl: PUBLIC,
     fetchImpl: discordFetch,
     log: quietLog,
     now: () => duelNow,
@@ -3608,6 +3609,15 @@ try {
     log: quietLog,
   });
   assert.equal(registrar.canRegister, true);
+  // The default game link is the live game, not the GitHub Pages art host.
+  const defaultLinkMessage = buildBattleMessage(
+    { arena: 'Test', round: 1, battleId: 'b1', players: [{ pal: 'A', level: 1, hp: 1, maxHp: 1 }], enemies: [] },
+    {}
+  );
+  assert.ok(
+    JSON.stringify(defaultLinkMessage).includes('https://toke-pals.onrender.com/play'),
+    'Discord links open the game, not GitHub Pages'
+  );
   assert.equal(await registrar.registerCommands(), true);
   assert.equal(regCalls.length, 1);
   assert.equal(regCalls[0].method, 'PUT');

@@ -13,7 +13,9 @@ import crypto from 'node:crypto';
 import { AppError } from './errors.js';
 
 const DISCORD_API = 'https://discord.com/api/v10';
-const DEFAULT_BASE_URL = 'https://toke-pals.onrender.com';
+// Discord links must open the game, not the GitHub Pages art host that
+// PUBLIC_BASE_URL points at.
+const GAME_BASE_URL = 'https://toke-pals.onrender.com';
 const PLAY_PATH = '/play';
 const WEBHOOK_TIMEOUT_MS = 8000;
 const BUTTON_PREFIX = 'tp:b';
@@ -112,7 +114,7 @@ export function verifyDiscordRequest({ publicKey, signature, timestamp, rawBody 
 
 function baseUrlOf(value) {
   const text = String(value || '').trim().replace(/\/+$/, '');
-  return text || DEFAULT_BASE_URL;
+  return text || GAME_BASE_URL;
 }
 
 function hpText(fighter) {
@@ -276,7 +278,7 @@ export function createDiscordCommands({
   botToken = '',
   guildId = '',
   battles = null,
-  publicBaseUrl = '',
+  gameBaseUrl = '',
   fetchImpl = fetch,
   log = console,
   now = () => Date.now(),
@@ -289,7 +291,7 @@ export function createDiscordCommands({
   const canRegister = enabled && SNOWFLAKE.test(appId) && Boolean(token);
 
   function base() {
-    return baseUrlOf(publicBaseUrl);
+    return baseUrlOf(gameBaseUrl);
   }
 
   /** True when Discord accepts the bot token on GET /users/@me. */
