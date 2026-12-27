@@ -242,7 +242,7 @@ export function createDiscordCommands({
 } = {}) {
   const key = String(publicKey || '').trim();
   const appId = String(applicationId || '').trim();
-  const token = String(botToken || '').trim();
+  const token = String(botToken || '').trim().replace(/^bot\s+/i, '');
   const guild = SNOWFLAKE.test(String(guildId || '').trim()) ? String(guildId).trim() : '';
   const enabled = HEX64.test(key);
   const canRegister = enabled && SNOWFLAKE.test(appId) && Boolean(token);
@@ -309,7 +309,17 @@ export function createDiscordCommands({
       });
       if (!response?.ok) {
         if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
-          log.warn?.('[discord] /battle registration failed with status', response?.status);
+          let reason = '';
+          try {
+            const body = await response.json();
+            const bits = [body?.message, body?.code ? `code ${body.code}` : '', body?.errors ? JSON.stringify(body.errors) : ''];
+            reason = bits.filter(Boolean).join(' | ').slice(0, 300);
+          } catch {
+            reason = '';
+          }
+          log.warn?.(
+            `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}`
+          );
         }
         return false;
       }
