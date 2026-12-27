@@ -23,6 +23,14 @@ const HEX64 = /^[0-9a-f]{64}$/i;
 const HEX128 = /^[0-9a-f]{128}$/i;
 const SNOWFLAKE = /^\d{17,20}$/;
 const TOKEN_JUNK = /[^A-Za-z0-9._+/-]/g;
+const AUTH_MARK = 'bot-auth-2';
+
+/** Short safe fingerprint of the token, to compare values across resets. */
+export function tokenFingerprint(value) {
+  const text = String(value || '');
+  if (!text) return 'none';
+  return crypto.createHash('sha256').update(text).digest('hex').slice(0, 8);
+}
 
 /**
  * Clean a pasted Discord bot token for mobile copies: drop a "Bot " prefix
@@ -292,6 +300,32 @@ export function createDiscordCommands({
     return baseUrlOf(publicBaseUrl);
   }
 
+  /** Safe check of the bot token itself. Never logs the token. */
+  async function probeToken() {
+    try {
+      const response = await request(`${DISCORD_API}/users/@me`, {
+        method: 'GET',
+        headers: { Authorization: `Bot ${token}` },
+      });
+      if (response?.ok) {
+        let body = null;
+        try {
+          body = await response.json();
+        } catch {
+          body = null;
+        }
+        const botId = String(body?.id || '');
+        if (SNOWFLAKE.test(botId) && botId !== appId) {
+          return `token is for app ${botId}, not ${appId}`;
+        }
+        return 'token is valid';
+      }
+      return `token rejected by Discord (${response?.status})`;
+    } catch {
+      return 'token check failed';
+    }
+  }
+
   async function request(url, options) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
@@ -362,19 +396,20 @@ export function createDiscordCommands({
           let hint = '';
           if (response?.status === 401 || response?.status === 403) {
             const issue = describeBotToken({ token, applicationId: appId, publicKey: key });
+            const probe = await probeToken();
             hint =
               issue === 'ok'
-                ? ` | DISCORD_BOT_TOKEN ${issue}, but Discord refused it. Reset the token on the Bot page and save the new value in Render.`
+                ? ` | DISCORD_BOT_TOKEN ${issue} (fp ${tokenFingerprint(token)}, ${probe}), but Discord refused the command.`
                 : ` | DISCORD_BOT_TOKEN ${issue}.`;
           }
           log.warn?.(
-            `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint}`
+            `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint} [${AUTH_MARK}]`
           );
         }
         return false;
       }
       if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
-        log.log?.('[discord] /battle command registered');
+        log.log?.(`[discord] /battle command registered (fp ${tokenFingerprint(token)}) [${AUTH_MARK}]`);
       }
       return true;
     } catch (err) {
