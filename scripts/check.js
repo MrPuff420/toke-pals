@@ -23,7 +23,12 @@ import { createMinter, creditPodTreat, tokensFromAssetHoldings } from '../server
 import { createSeedKeeper } from '../server/seeds.js';
 import { mintCollection, missingTokens } from '../server/mint_all.js';
 import { createBattleManager, buildBattleFighter, simulateBattle } from '../server/battles.js';
-import { createDiscordCommands, BATTLE_COMMAND } from '../server/discordCommands.js';
+import {
+  createDiscordCommands,
+  BATTLE_COMMAND,
+  cleanBotToken,
+  describeBotToken,
+} from '../server/discordCommands.js';
 import {
   BATTLE_ARENAS,
   BATTLE_WIN_XP,
@@ -3410,6 +3415,21 @@ try {
   });
   assert.equal(discord.enabled, true);
   assert.equal(discord.canRegister, false);
+  assert.equal(cleanBotToken(' Bot\nMTIz.abc.def\u201d '), 'MTIz.abc.def', 'mobile token junk is removed');
+  const sampleToken = `${Buffer.from(TEST_DISCORD_APP_ID).toString('base64url')}.abc.defghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ`;
+  assert.equal(
+    describeBotToken({ token: sampleToken, applicationId: TEST_DISCORD_APP_ID }),
+    'ok',
+    'a well-formed bot token passes the shape check'
+  );
+  assert.match(
+    describeBotToken({ token: TEST_DISCORD_APP_ID, applicationId: TEST_DISCORD_APP_ID }),
+    /application ID/
+  );
+  assert.match(
+    describeBotToken({ token: 'not-a-token', applicationId: TEST_DISCORD_APP_ID }),
+    /does not look like a bot token/
+  );
   assert.equal(await discord.registerCommands(), false, 'no bot token makes no Discord command call');
   assert.equal(discordPatches.length, 0);
   const signed = (payload) => {

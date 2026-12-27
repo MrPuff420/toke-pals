@@ -22,6 +22,47 @@ const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const HEX64 = /^[0-9a-f]{64}$/i;
 const HEX128 = /^[0-9a-f]{128}$/i;
 const SNOWFLAKE = /^\d{17,20}$/;
+const TOKEN_JUNK = /[^A-Za-z0-9._+/-]/g;
+
+/**
+ * Clean a pasted Discord bot token for mobile copies: drop a "Bot " prefix
+ * and any spaces, line breaks, quotes or stray characters.
+ */
+export function cleanBotToken(value) {
+  const text = String(value || '')
+    .trim()
+    .replace(/^bot\s+/i, '')
+    .replace(/\s+/g, '')
+    .replace(TOKEN_JUNK, '');
+  return text;
+}
+
+/**
+ * Describe the bot token shape for the logs without showing the token.
+ * Discord bot tokens have three dot parts, and the first part is the
+ * application ID in base64.
+ */
+export function describeBotToken({ token = '', applicationId = '', publicKey = '' } = {}) {
+  const value = String(token || '');
+  const appId = String(applicationId || '').trim();
+  const key = String(publicKey || '').trim();
+  if (!value) return 'is missing';
+  if (appId && value === appId) return 'is the application ID, not a bot token';
+  if (key && value === key) return 'is the public key, not a bot token';
+  const parts = value.split('.');
+  if (parts.length !== 3) {
+    return `does not look like a bot token (${value.length} characters, ${parts.length} dot parts, expected 3)`;
+  }
+  const firstId = Buffer.from(parts[0], 'base64url').toString('utf8');
+  if (!SNOWFLAKE.test(firstId)) {
+    return `does not look like a bot token (${value.length} characters)`;
+  }
+  if (SNOWFLAKE.test(appId) && firstId !== appId) {
+    return `belongs to Discord app ${firstId}, but DISCORD_APPLICATION_ID is ${appId}`;
+  }
+  if (value.length < 55) return `looks cut off (${value.length} characters)`;
+  return 'ok';
+}
 
 /** Slash command definition, registered with the Discord API on startup. */
 export const BATTLE_COMMAND = Object.freeze({
@@ -242,12 +283,7 @@ export function createDiscordCommands({
 } = {}) {
   const key = String(publicKey || '').trim();
   const appId = String(applicationId || '').trim();
-  // Discord bot tokens never contain spaces. Drop a pasted "Bot " prefix
-  // and any stray spaces or line breaks from a mobile copy.
-  const token = String(botToken || '')
-    .trim()
-    .replace(/^bot\s+/i, '')
-    .replace(/\s+/g, '');
+  const token = cleanBotToken(botToken);
   const guild = SNOWFLAKE.test(String(guildId || '').trim()) ? String(guildId).trim() : '';
   const enabled = HEX64.test(key);
   const canRegister = enabled && SNOWFLAKE.test(appId) && Boolean(token);
@@ -322,10 +358,14 @@ export function createDiscordCommands({
           } catch {
             reason = '';
           }
-          const hint =
-            response?.status === 401 || response?.status === 403
-              ? ' | Discord refused DISCORD_BOT_TOKEN. Reset the bot token in the Developer Portal (Bot page) and save the new value in Render.'
-              : '';
+          let hint = '';
+          if (response?.status === 401 || response?.status === 403) {
+            const issue = describeBotToken({ token, applicationId: appId, publicKey: key });
+            hint =
+              issue === 'ok'
+                ? ` | DISCORD_BOT_TOKEN ${issue}, but Discord refused it. Reset the token on the Bot page and save the new value in Render.`
+                : ` | DISCORD_BOT_TOKEN ${issue}.`;
+          }
           log.warn?.(
             `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint}`
           );

@@ -22,7 +22,7 @@ import { createBattleManager, BATTLE_WIN_SEEDS, BATTLE_WIN_SEEDS_BY_LEVEL } from
 import { createSeedKeeper } from './seeds.js';
 import { createStore, createUpstashRemote } from './store.js';
 import { createDiscordNotifier, runDiscordSchedule, DISCORD_SCHEDULE_MS } from './discord.js';
-import { createDiscordCommands } from './discordCommands.js';
+import { createDiscordCommands, cleanBotToken, describeBotToken } from './discordCommands.js';
 
 // A buyer pays the price, locks 0.1 ALGO as the NFT min balance, and pays
 // 0.002 ALGO in network fees for the payment and the opt-in.
@@ -860,14 +860,11 @@ if (isMain) {
     }
   });
   // Say which Discord bot settings are present. Names only, never values.
-  const botToken = config.discordBotToken || '';
-  const botTokenHint = !botToken
-    ? 'missing'
-    : botToken === config.discordApplicationId
-      ? 'is the application ID, not a bot token'
-      : botToken === config.discordPublicKey
-        ? 'is the public key, not a bot token'
-        : 'ok';
+  const botTokenHint = describeBotToken({
+    token: cleanBotToken(config.discordBotToken),
+    applicationId: config.discordApplicationId,
+    publicKey: config.discordPublicKey,
+  });
   if (discordCommands.enabled) {
     console.log(
       `Discord /battle: on | slash command: ${
