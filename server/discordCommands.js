@@ -343,7 +343,8 @@ export function createDiscordCommands({
       const response = await request(url, {
         method: 'PUT',
         headers: {
-          Authorization: `Bearer ${token}`,
+          // Discord bot auth uses the "Bot " scheme, not "Bearer".
+          Authorization: `Bot ${token}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify([BATTLE_COMMAND]),

@@ -3615,7 +3615,8 @@ try {
     regCalls[0].url,
     `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
   );
-  assert.equal(regCalls[0].headers.Authorization, 'Bearer test-bot-token');
+  // Discord bot auth needs "Bot <token>"; "Bearer" gets a 401.
+  assert.equal(regCalls[0].headers.Authorization, 'Bot test-bot-token');
   const registered = JSON.parse(regCalls[0].body);
   assert.equal(registered.length, 1);
   assert.equal(registered[0].name, BATTLE_COMMAND.name);
