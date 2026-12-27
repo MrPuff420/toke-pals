@@ -3453,10 +3453,10 @@ try {
       .toString('hex');
     return { signature, timestamp, rawBody };
   };
-  const ping = discord.handleInteraction(signed({ type: 1 }));
+  const ping = await discord.handleInteraction(signed({ type: 1 }));
   assert.equal(ping.status, 200);
   assert.deepEqual(ping.body, { type: 1 }, 'Discord PING answers with PONG');
-  const badPing = discord.handleInteraction({
+  const badPing = await discord.handleInteraction({
     signature: '00'.repeat(64),
     timestamp: '1',
     rawBody: Buffer.from('{"type":1}'),
@@ -3476,7 +3476,66 @@ try {
   };
   await duelStore.save();
   const discordUser = '555000111222333444';
-  const startAck = discord.handleInteraction(
+  // Card autocomplete: Discord asks for cards the wallet holds while the
+  // player types. Choices show no wallet address.
+  const autoAck = await discord.handleInteraction(
+    signed({
+      type: 4,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'interaction-auto-token',
+      member: { user: { id: discordUser } },
+      data: {
+        name: 'battle',
+        options: [
+          { name: 'wallet', type: 3, value: duelOwner },
+          { name: 'card', type: 3, value: '', focused: true },
+        ],
+      },
+    })
+  );
+  assert.equal(autoAck.status, 200);
+  assert.equal(autoAck.body.type, 8, 'autocomplete answers with choices');
+  assert.deepEqual(
+    autoAck.body.data.choices.map((choice) => choice.value),
+    ['1', '3', '4', '5', '6'],
+    'autocomplete lists the cards the wallet holds'
+  );
+  assert.ok(
+    autoAck.body.data.choices.some((choice) => choice.name.includes('Shroomie')),
+    'autocomplete choices show the pal name'
+  );
+  assert.ok(!JSON.stringify(autoAck.body).includes(duelOwner), 'autocomplete hides the wallet address');
+  const autoNarrow = await discord.handleInteraction(
+    signed({
+      type: 4,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'interaction-auto-2-token',
+      member: { user: { id: discordUser } },
+      data: {
+        name: 'battle',
+        options: [
+          { name: 'wallet', type: 3, value: duelOwner },
+          { name: 'card', type: 3, value: '6', focused: true },
+        ],
+      },
+    })
+  );
+  assert.deepEqual(
+    autoNarrow.body.data.choices.map((choice) => choice.value),
+    ['6'],
+    'typing a card number narrows the list'
+  );
+  const autoNoWallet = await discord.handleInteraction(
+    signed({
+      type: 4,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'interaction-auto-3-token',
+      member: { user: { id: discordUser } },
+      data: { name: 'battle', options: [{ name: 'card', type: 3, value: '6', focused: true }] },
+    })
+  );
+  assert.deepEqual(autoNoWallet.body.data.choices, [], 'no wallet means no card list');
+  const startAck = await discord.handleInteraction(
     signed({
       type: 2,
       application_id: TEST_DISCORD_APP_ID,
@@ -3485,7 +3544,7 @@ try {
       data: {
         name: 'battle',
         options: [
-          { name: 'card', type: 4, value: 6 },
+          { name: 'card', type: 3, value: '6' },
           { name: 'wallet', type: 3, value: duelOwner },
         ],
       },
@@ -3516,7 +3575,7 @@ try {
 
   // Another Discord user cannot use the buttons.
   const beforeIntruder = discordPatches.length;
-  const intruder = discord.handleInteraction(
+  const intruder = await discord.handleInteraction(
     signed({
       type: 3,
       application_id: TEST_DISCORD_APP_ID,
@@ -3550,7 +3609,7 @@ try {
     const lead = record.players[record.playerIndex];
     const wantMove = lead.hp < lead.maxHp * 0.6 && !lead.moveUsed && lead.moveKey;
     const code = wantMove ? 'm' : 'a';
-    const clickAck = discord.handleInteraction(
+    const clickAck = await discord.handleInteraction(
       signed({
         type: 3,
         application_id: TEST_DISCORD_APP_ID,
@@ -3575,7 +3634,7 @@ try {
   assert.equal(duelStore.state.progress['6'].wins, 1, 'the Discord win is saved on the card');
   assert.equal(duelStore.state.progress['6'].xp, 11);
   // A finished battle button gives a private notice and changes nothing.
-  const stale = discord.handleInteraction(
+  const stale = await discord.handleInteraction(
     signed({
       type: 3,
       application_id: TEST_DISCORD_APP_ID,
@@ -3605,7 +3664,7 @@ try {
   // gauntlet and daily battle starters. All replies hide the wallet address.
   const runDiscordCommand = async (name, options = []) => {
     const before = discordPatches.length;
-    const ack = discord.handleInteraction(
+    const ack = await discord.handleInteraction(
       signed({
         type: 2,
         application_id: TEST_DISCORD_APP_ID,
@@ -3629,7 +3688,7 @@ try {
   assert.ok(helpText.includes('Care never changes battle power'));
   assert.ok(!helpText.includes(duelOwner), '/help hides wallet addresses');
   const palReply = await runDiscordCommand('pal', [
-    { name: 'card', type: 4, value: 6 },
+    { name: 'card', type: 3, value: '6' },
     { name: 'wallet', type: 3, value: duelOwner },
   ]);
   const palText = JSON.stringify(palReply);
@@ -3637,7 +3696,7 @@ try {
   assert.ok(palText.includes(`${PUBLIC}/a/6.png`), '/pal shows the card art');
   assert.ok(!palText.includes(duelOwner), '/pal hides the wallet address');
   const careReply = await runDiscordCommand('care', [
-    { name: 'card', type: 4, value: 6 },
+    { name: 'card', type: 3, value: '6' },
     { name: 'wallet', type: 3, value: duelOwner },
   ]);
   const careText = JSON.stringify(careReply);
@@ -3668,7 +3727,7 @@ try {
   };
   await duelStore.save();
   const gauntletReply = await runDiscordCommand('gauntlet', [
-    { name: 'card', type: 4, value: 6 },
+    { name: 'card', type: 3, value: '6' },
     { name: 'wallet', type: 3, value: duelOwner },
   ]);
   const gauntletText = JSON.stringify(gauntletReply);
@@ -3676,7 +3735,7 @@ try {
   assert.equal(gauntletReply.components.length, 1, '/gauntlet shows battle buttons');
   assert.ok(!gauntletText.includes(duelOwner), '/gauntlet hides the wallet address');
   const dailyReply = await runDiscordCommand('daily', [
-    { name: 'card', type: 4, value: 6 },
+    { name: 'card', type: 3, value: '6' },
     { name: 'wallet', type: 3, value: duelOwner },
   ]);
   const dailyText = JSON.stringify(dailyReply);
@@ -3728,8 +3787,19 @@ try {
     ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'help']
   );
   assert.equal(registered[0].name, BATTLE_COMMAND.name);
-  assert.deepEqual(registered[0].options.map((opt) => opt.name), ['card', 'wallet']);
+  assert.deepEqual(registered[0].options.map((opt) => opt.name), ['wallet', 'card']);
+  const cardOption = registered[0].options.find((opt) => opt.name === 'card');
+  assert.equal(cardOption.type, 3, 'the card option is text for autocomplete');
+  assert.equal(cardOption.autocomplete, true, 'the card option asks Discord for choices');
   assert.ok(registered.every((command) => command.description.length <= 100));
+  assert.ok(
+    registered.every((command) =>
+      (command.options || [])
+        .filter((opt) => opt.name === 'card')
+        .every((opt) => opt.type === 3 && opt.autocomplete === true)
+    ),
+    'every card option uses the wallet card list'
+  );
 
   // HTTP endpoint: PING passes Discord signature checks, bad signatures fail.
   const httpSigned = (payload, key = discordKeys.privateKey) => {

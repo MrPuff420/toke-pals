@@ -75,21 +75,24 @@ export function describeBotToken({ token = '', applicationId = '', publicKey = '
   return 'ok';
 }
 
-const CARD_OPTION = Object.freeze({
-  type: 4, // INTEGER
-  name: 'card',
-  description: 'Your Toke Pal number (1 to 420).',
-  required: true,
-  min_value: 1,
-  max_value: 420,
-});
 const WALLET_OPTION = Object.freeze({
   type: 3, // STRING
   name: 'wallet',
-  description: 'The Algorand wallet that holds this card.',
+  description: 'The Algorand wallet that holds your Toke Pal.',
   required: true,
 });
-const CARD_AND_WALLET = Object.freeze([CARD_OPTION, WALLET_OPTION]);
+// Card is a text option with autocomplete: Discord asks this server for the
+// cards the wallet holds while the player types, and the player can still
+// type a card number if the list is slow.
+const CARD_OPTION = Object.freeze({
+  type: 3, // STRING
+  name: 'card',
+  description: 'Pick a card this wallet holds, or type its number (1 to 420).',
+  required: true,
+  autocomplete: true,
+});
+// Wallet comes first so the card list can use it while the player types.
+const CARD_AND_WALLET = Object.freeze([WALLET_OPTION, CARD_OPTION]);
 
 /** Slash command definitions, registered with the Discord API on startup. */
 export const BATTLE_COMMAND = Object.freeze({
@@ -340,6 +343,29 @@ function playLinkOf(baseUrl) {
   return `${baseUrlOf(baseUrl)}${PLAY_PATH}`;
 }
 
+/** Resolve the card option: a picked number, typed text or "#6". */
+function cardNumber(raw) {
+  const text = String(raw ?? '')
+    .trim()
+    .replace(/^#/, '');
+  const id = Number(text);
+  if (!Number.isInteger(id) || id < 1 || id > 420) {
+    throw new AppError(400, 'Pick a card from the list or type its number (1 to 420).', 'BAD_TOKEN');
+  }
+  return id;
+}
+
+/** Answer with a fallback when a slow lookup must not hold the reply. */
+function withWait(promise, ms, fallback) {
+  let timer;
+  const wait = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+  const work = Promise.resolve(promise).catch(() => fallback);
+  return Promise.race([work, wait]).finally(() => clearTimeout(timer));
+}
+
 /** Help text with all commands, the game link and the care rules. */
 export function buildHelpMessage({ baseUrl = '' } = {}) {
   const link = playLinkOf(baseUrl);
@@ -350,13 +376,13 @@ export function buildHelpMessage({ baseUrl = '' } = {}) {
       `[Open the game](${link})`,
       '',
       '**Battles**',
-      '`/battle card:<n> wallet:<addr>` — One fight. Use the buttons to play each round.',
-      '`/gauntlet card:<n> wallet:<addr>` — Three rivals in a row. HP carries over.',
-      '`/daily card:<n> wallet:<addr>` — Today\'s puzzle. Same rivals and rolls for all.',
+      '`/battle wallet:<addr> card:<n>` — One fight. Start typing in card to pick from the wallet.',
+      '`/gauntlet wallet:<addr> card:<n>` — Three rivals in a row. HP carries over.',
+      '`/daily wallet:<addr> card:<n>` — Today\'s puzzle. Same rivals and rolls for all.',
       '',
       '**Your pals**',
-      '`/pal card:<n> wallet:<addr>` — Level, XP, wins, care bond and signature move.',
-      '`/care card:<n> wallet:<addr>` — Care status and the time until the next care.',
+      '`/pal wallet:<addr> card:<n>` — Level, XP, wins, care bond and signature move.',
+      '`/care wallet:<addr> card:<n>` — Care status and the time until the next care.',
       '`/seeds wallet:<addr>` — HSED seed balance and claim status.',
       '',
       '**Game info**',
@@ -366,7 +392,7 @@ export function buildHelpMessage({ baseUrl = '' } = {}) {
       '**Care rules**',
       'Poke gives XP. Treat gives HSED seeds. Pet gives bonus bond. Care never changes battle power. One reward per action each day.',
       '',
-      'Replies never show your wallet address.',
+      'Replies never show your wallet address. Add your wallet first: the card list fills in as you type.',
     ].join('\n').slice(0, 4000),
   });
 }
@@ -540,6 +566,11 @@ export function createDiscordCommands({
   const guild = SNOWFLAKE.test(String(guildId || '').trim()) ? String(guildId).trim() : '';
   const enabled = HEX64.test(key);
   const canRegister = enabled && SNOWFLAKE.test(appId) && Boolean(token);
+  // Card lists per wallet are cached for a minute so autocomplete stays fast
+  // and does not call the chain on every key press.
+  const walletCardsCache = new Map();
+  const WALLET_CARDS_TTL_MS = 60_000;
+  const AUTOCOMPLETE_WAIT_MS = 2200;
 
   function base() {
     return baseUrlOf(gameBaseUrl);
@@ -663,6 +694,51 @@ export function createDiscordCommands({
     return wallet;
   }
 
+  async function cardsInWallet(wallet) {
+    const hit = walletCardsCache.get(wallet);
+    if (hit && hit.expires > now()) return hit.cards;
+    if (!battles || typeof battles.walletCards !== 'function') return [];
+    const result = await battles.walletCards({ address: wallet });
+    const cards = Array.isArray(result?.cards) ? result.cards : Array.isArray(result) ? result : [];
+    walletCardsCache.set(wallet, { cards, expires: now() + WALLET_CARDS_TTL_MS });
+    if (walletCardsCache.size > 200) {
+      const oldest = walletCardsCache.keys().next().value;
+      if (oldest !== undefined) walletCardsCache.delete(oldest);
+    }
+    return cards;
+  }
+
+  /** Autocomplete for the card option: list cards the wallet holds on chain. */
+  async function handleAutocomplete(interaction) {
+    const options = Array.isArray(interaction?.data?.options) ? interaction.data.options : [];
+    const focused = options.find((item) => item?.focused);
+    if (!focused || focused.name !== 'card') {
+      return { status: 200, body: { type: 8, data: { choices: [] } }, done: null };
+    }
+    const wallet = String(options.find((item) => item?.name === 'wallet')?.value ?? '').trim();
+    const typed = String(focused.value ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/^#/, '');
+    let choices = [];
+    if (wallet) {
+      const cards = await withWait(cardsInWallet(wallet), AUTOCOMPLETE_WAIT_MS, []);
+      choices = (Array.isArray(cards) ? cards : [])
+        .filter((card) => {
+          if (!typed) return true;
+          const id = String(card.tokenId);
+          const label = `${card.name || ''} ${card.pal || ''}`.toLowerCase();
+          return id.startsWith(typed) || label.includes(typed);
+        })
+        .slice(0, 25)
+        .map((card) => ({
+          name: `#${card.tokenId} ${card.pal || card.name || 'Toke Pal'} · Lv ${Math.max(1, Math.floor(Number(card.level) || 1))}`.slice(0, 100),
+          value: String(card.tokenId),
+        }));
+    }
+    return { status: 200, body: { type: 8, data: { choices } }, done: null };
+  }
+
   async function runCommand(name, options, userId) {
     if (BATTLE_COMMANDS.has(name)) {
       if (!battles) throw new Error('Battle service is not ready.');
@@ -672,7 +748,7 @@ export function createDiscordCommands({
       const wallet = requireWallet(options);
       const view = await battles.startBattle({
         address: wallet,
-        tokenId: Number(options.card),
+        tokenId: cardNumber(options.card),
         mode: name === 'battle' ? 'normal' : name,
         baseUrl: base(),
         discordUserId: userId,
@@ -685,7 +761,7 @@ export function createDiscordCommands({
       }
       const status = await battles.cardStatus({
         address: requireWallet(options),
-        tokenId: Number(options.card),
+        tokenId: cardNumber(options.card),
       });
       return name === 'pal'
         ? buildPalMessage(status, { baseUrl: base() })
@@ -791,7 +867,7 @@ export function createDiscordCommands({
    * Check the signature and route one Discord interaction. Returns the JSON
    * answer for Discord at once; longer work runs in `done`.
    */
-  function handleInteraction({ signature = '', timestamp = '', rawBody = Buffer.alloc(0) } = {}) {
+  async function handleInteraction({ signature = '', timestamp = '', rawBody = Buffer.alloc(0) } = {}) {
     if (!enabled) {
       return { status: 503, body: { error: 'Discord commands are not set up.' }, done: null };
     }
@@ -812,6 +888,7 @@ export function createDiscordCommands({
     if (type === 1) return { status: 200, body: { type: 1 }, done: null };
     if (type === 2) return handleCommand(interaction);
     if (type === 3) return handleComponent(interaction);
+    if (type === 4) return handleAutocomplete(interaction);
     return {
       status: 200,
       body: ephemeral('This Discord request is not supported.'),

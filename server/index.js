@@ -706,7 +706,7 @@ export function createApp({
         error: { code: 'DISCORD_OFF', message: 'Discord commands are not set up.' },
       });
     }
-    const result = discordCommands.handleInteraction({
+    const result = await discordCommands.handleInteraction({
       signature: req.get('X-Signature-Ed25519') || '',
       timestamp: req.get('X-Signature-Timestamp') || '',
       rawBody: req.rawBody || Buffer.alloc(0),

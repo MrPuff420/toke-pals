@@ -5,6 +5,7 @@ import {
   buildArc69UpdateTxn,
   friendlyNodeError,
   getAccountAssetBalance,
+  getAccountAssets,
   isValidAddress,
   submitGroupAndConfirm,
   verifySignedTxn,
@@ -669,6 +670,65 @@ export function createBattleManager({
       progress: data.progress,
       care: data.care,
     };
+  }
+
+  /**
+   * Cards one wallet really holds on chain, with the saved level. Used for the
+   * Discord card picker. The result never includes the wallet address.
+   */
+  async function walletCards({ address: rawAddress, limit = 25 } = {}) {
+    const address = String(rawAddress || '').trim();
+    if (!isValidAddress(address)) {
+      throw new AppError(400, 'Paste the Algorand wallet that holds the card.', 'BAD_ADDRESS');
+    }
+    let assetIds;
+    try {
+      assetIds = await getAccountAssets(algod, address);
+    } catch (err) {
+      throw new AppError(
+        502,
+        `Could not reach the Algorand node: ${friendlyNodeError(err)}`,
+        'NODE_UNAVAILABLE'
+      );
+    }
+    const held = new Set((assetIds || []).map(String));
+    const max = Math.max(1, Math.min(25, Math.floor(Number(limit) || 25)));
+    const at = now();
+    return store.withLock(async () => {
+      ensureProgress();
+      const byAsset = new Map();
+      for (const [id, asset] of Object.entries(store.state.assets || {})) {
+        if (asset?.assetId !== null && asset?.assetId !== undefined) {
+          byAsset.set(String(asset.assetId), Number(id));
+        }
+      }
+      for (const record of store.state.mints?.real || []) {
+        if (record?.assetId !== null && record?.assetId !== undefined) {
+          byAsset.set(String(record.assetId), Number(record.token));
+        }
+      }
+      const tokenIds = [
+        ...new Set(
+          [...held]
+            .map((assetId) => byAsset.get(assetId))
+            .filter((id) => Number.isInteger(id) && id >= 1 && id <= collection.total)
+        ),
+      ]
+        .sort((a, b) => a - b)
+        .slice(0, max);
+      return tokenIds.map((tokenId) => {
+        const token = collection.getToken(tokenId) || {};
+        const progress = publicProgress(tokenId, rawEntry(keyFor(tokenId)), at);
+        return {
+          tokenId,
+          name: token.name || '',
+          pal: token.pal || '',
+          holo: Boolean(token.holo),
+          level: progress.level || 1,
+          xp: progress.xp || 0,
+        };
+      });
+    });
   }
 
   /**
@@ -2574,6 +2634,7 @@ export function createBattleManager({
   return {
     progressFor,
     cardStatus,
+    walletCards,
     addXp,
     care,
     podCare,
