@@ -242,7 +242,12 @@ export function createDiscordCommands({
 } = {}) {
   const key = String(publicKey || '').trim();
   const appId = String(applicationId || '').trim();
-  const token = String(botToken || '').trim().replace(/^bot\s+/i, '');
+  // Discord bot tokens never contain spaces. Drop a pasted "Bot " prefix
+  // and any stray spaces or line breaks from a mobile copy.
+  const token = String(botToken || '')
+    .trim()
+    .replace(/^bot\s+/i, '')
+    .replace(/\s+/g, '');
   const guild = SNOWFLAKE.test(String(guildId || '').trim()) ? String(guildId).trim() : '';
   const enabled = HEX64.test(key);
   const canRegister = enabled && SNOWFLAKE.test(appId) && Boolean(token);
@@ -317,8 +322,12 @@ export function createDiscordCommands({
           } catch {
             reason = '';
           }
+          const hint =
+            response?.status === 401 || response?.status === 403
+              ? ' | Discord refused DISCORD_BOT_TOKEN. Reset the bot token in the Developer Portal (Bot page) and save the new value in Render.'
+              : '';
           log.warn?.(
-            `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}`
+            `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint}`
           );
         }
         return false;

@@ -860,6 +860,14 @@ if (isMain) {
     }
   });
   // Say which Discord bot settings are present. Names only, never values.
+  const botToken = config.discordBotToken || '';
+  const botTokenHint = !botToken
+    ? 'missing'
+    : botToken === config.discordApplicationId
+      ? 'is the application ID, not a bot token'
+      : botToken === config.discordPublicKey
+        ? 'is the public key, not a bot token'
+        : 'ok';
   if (discordCommands.enabled) {
     console.log(
       `Discord /battle: on | slash command: ${
@@ -867,7 +875,7 @@ if (isMain) {
           ? 'ready'
           : `off (DISCORD_APPLICATION_ID ${
               /^\d{17,20}$/.test(config.discordApplicationId || '') ? 'ok' : 'missing or bad'
-            }, DISCORD_BOT_TOKEN ${config.discordBotToken ? 'ok' : 'missing'})`
+            }, DISCORD_BOT_TOKEN ${botTokenHint})`
       }`
     );
   } else {
