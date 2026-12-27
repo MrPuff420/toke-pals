@@ -808,6 +808,8 @@ export async function buildRuntime({ env = process.env, stateFile } = {}) {
     botToken: config.discordBotToken,
     guildId: config.discordGuildId,
     battles,
+    seeds,
+    minter,
   });
   const app = createApp({ config, collection, minter, algod, seeds, battles, store, discordCommands });
   return {

@@ -3403,12 +3403,24 @@ try {
     return { ok: true, status: 200, json: async () => ({}), text: async () => '{}' };
   };
   const quietLog = { warn() {}, log() {} };
+  const stubSeeds = {
+    profileFor: async () => ({
+      seeds: 25,
+      claimable: 25,
+      threshold: 1000,
+      canClaim: false,
+      claimInProgress: false,
+    }),
+  };
+  const stubMinter = { saleInfo: () => salePriceInfo(2, 420, 5_000_000) };
   const discord = createDiscordCommands({
     publicKey: TEST_DISCORD_PUBLIC_HEX,
     applicationId: TEST_DISCORD_APP_ID,
     botToken: '',
     guildId: '',
     battles: duel,
+    seeds: stubSeeds,
+    minter: stubMinter,
     gameBaseUrl: PUBLIC,
     fetchImpl: discordFetch,
     log: quietLog,
@@ -3589,7 +3601,90 @@ try {
   assert.equal(discordWallet.wins, 1);
   assert.equal(discordWallet.xp, 11);
 
-  // Command registration sends one PUT with the /battle definition.
+  // Extra slash commands: help, pal, care, seeds, leaderboard, price and the
+  // gauntlet and daily battle starters. All replies hide the wallet address.
+  const runDiscordCommand = async (name, options = []) => {
+    const before = discordPatches.length;
+    const ack = discord.handleInteraction(
+      signed({
+        type: 2,
+        application_id: TEST_DISCORD_APP_ID,
+        token: `cmd-${name}`,
+        member: { user: { id: discordUser } },
+        data: { name, options },
+      })
+    );
+    assert.equal(ack.status, 200);
+    assert.deepEqual(ack.body, { type: 5 }, `/${name} is deferred`);
+    await ack.done;
+    assert.equal(discordPatches.length, before + 1, `/${name} edits its reply`);
+    return discordPatches.at(-1).body;
+  };
+  const helpReply = await runDiscordCommand('help');
+  const helpText = JSON.stringify(helpReply);
+  assert.ok(helpText.includes('/battle') && helpText.includes('/gauntlet') && helpText.includes('/daily'));
+  assert.ok(helpText.includes('/pal') && helpText.includes('/care') && helpText.includes('/seeds'));
+  assert.ok(helpText.includes('/leaderboard') && helpText.includes('/price'));
+  assert.ok(helpText.includes(`${PUBLIC}/play`), '/help links to the game');
+  assert.ok(helpText.includes('Care never changes battle power'));
+  assert.ok(!helpText.includes(duelOwner), '/help hides wallet addresses');
+  const palReply = await runDiscordCommand('pal', [
+    { name: 'card', type: 4, value: 6 },
+    { name: 'wallet', type: 3, value: duelOwner },
+  ]);
+  const palText = JSON.stringify(palReply);
+  assert.ok(palText.includes('Shroomie') && palText.includes('Care bond'), '/pal shows the card');
+  assert.ok(palText.includes(`${PUBLIC}/a/6.png`), '/pal shows the card art');
+  assert.ok(!palText.includes(duelOwner), '/pal hides the wallet address');
+  const careReply = await runDiscordCommand('care', [
+    { name: 'card', type: 4, value: 6 },
+    { name: 'wallet', type: 3, value: duelOwner },
+  ]);
+  const careText = JSON.stringify(careReply);
+  assert.ok(careText.includes('Next care') && careText.includes('Bond:'), '/care shows care status');
+  assert.ok(careText.includes('Care never changes battle power'));
+  assert.ok(!careText.includes(duelOwner), '/care hides the wallet address');
+  const seedsReply = await runDiscordCommand('seeds', [{ name: 'wallet', type: 3, value: duelOwner }]);
+  const seedsText = JSON.stringify(seedsReply);
+  assert.ok(seedsText.includes('Seed balance: 25'), '/seeds shows the balance');
+  assert.ok(seedsText.includes('1000'), '/seeds shows the claim threshold');
+  assert.ok(!seedsText.includes(duelOwner), '/seeds hides the wallet address');
+  const boardReply = await runDiscordCommand('leaderboard');
+  const boardText = JSON.stringify(boardReply);
+  assert.ok(boardText.includes('Top cards') && boardText.includes('Top wallets'));
+  assert.ok(boardText.includes('Shroomie'), '/leaderboard shows the top cards');
+  assert.ok(boardText.includes(`${PUBLIC}/play`), '/leaderboard links to the game');
+  assert.ok(!boardText.includes(duelOwner), '/leaderboard hides wallet addresses');
+  const priceReply = await runDiscordCommand('price');
+  const priceText = JSON.stringify(priceReply);
+  assert.ok(priceText.includes('5 ALGO'), '/price shows the current price');
+  assert.ok(priceText.includes('2 of 420'), '/price shows the sold count');
+  assert.ok(priceText.includes('Left at this price'), '/price shows how many are left');
+  // Free card 6 for the extra battle modes.
+  duelNow += 1;
+  duelStore.state.progress['6'] = {
+    ...duelStore.state.progress['6'],
+    battleCooldownUntil: 0,
+  };
+  await duelStore.save();
+  const gauntletReply = await runDiscordCommand('gauntlet', [
+    { name: 'card', type: 4, value: 6 },
+    { name: 'wallet', type: 3, value: duelOwner },
+  ]);
+  const gauntletText = JSON.stringify(gauntletReply);
+  assert.ok(gauntletText.includes('Gauntlet'), '/gauntlet starts a gauntlet fight');
+  assert.equal(gauntletReply.components.length, 1, '/gauntlet shows battle buttons');
+  assert.ok(!gauntletText.includes(duelOwner), '/gauntlet hides the wallet address');
+  const dailyReply = await runDiscordCommand('daily', [
+    { name: 'card', type: 4, value: 6 },
+    { name: 'wallet', type: 3, value: duelOwner },
+  ]);
+  const dailyText = JSON.stringify(dailyReply);
+  assert.ok(dailyText.includes('Daily puzzle'), '/daily starts the daily puzzle');
+  assert.equal(dailyReply.components.length, 1, '/daily shows battle buttons');
+  assert.ok(!dailyText.includes(duelOwner), '/daily hides the wallet address');
+
+  // Command registration sends one PUT with all slash command definitions.
   const regCalls = [];
   const registrar = createDiscordCommands({
     publicKey: TEST_DISCORD_PUBLIC_HEX,
@@ -3628,9 +3723,13 @@ try {
   // Discord bot auth needs "Bot <token>"; "Bearer" gets a 401.
   assert.equal(regCalls[0].headers.Authorization, 'Bot test-bot-token');
   const registered = JSON.parse(regCalls[0].body);
-  assert.equal(registered.length, 1);
+  assert.deepEqual(
+    registered.map((command) => command.name),
+    ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'help']
+  );
   assert.equal(registered[0].name, BATTLE_COMMAND.name);
   assert.deepEqual(registered[0].options.map((opt) => opt.name), ['card', 'wallet']);
+  assert.ok(registered.every((command) => command.description.length <= 100));
 
   // HTTP endpoint: PING passes Discord signature checks, bad signatures fail.
   const httpSigned = (payload, key = discordKeys.privateKey) => {

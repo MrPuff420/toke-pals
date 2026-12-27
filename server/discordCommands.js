@@ -11,6 +11,7 @@
  */
 import crypto from 'node:crypto';
 import { AppError } from './errors.js';
+import { careRestLabel } from '../shared/care.js';
 
 const DISCORD_API = 'https://discord.com/api/v10';
 // Discord links must open the game, not the GitHub Pages art host that
@@ -25,6 +26,14 @@ const HEX64 = /^[0-9a-f]{64}$/i;
 const HEX128 = /^[0-9a-f]{128}$/i;
 const SNOWFLAKE = /^\d{17,20}$/;
 const TOKEN_JUNK = /[^A-Za-z0-9._+/-]/g;
+const MODE_LABELS = Object.freeze({
+  normal: 'Fight',
+  gauntlet: 'Gauntlet',
+  daily: 'Daily puzzle',
+  weekly: 'Weekly rival',
+  squad: 'Squad',
+  practice: 'Practice',
+});
 
 /**
  * Clean a pasted Discord bot token for mobile copies: drop a "Bot " prefix
@@ -66,27 +75,78 @@ export function describeBotToken({ token = '', applicationId = '', publicKey = '
   return 'ok';
 }
 
-/** Slash command definition, registered with the Discord API on startup. */
+const CARD_OPTION = Object.freeze({
+  type: 4, // INTEGER
+  name: 'card',
+  description: 'Your Toke Pal number (1 to 420).',
+  required: true,
+  min_value: 1,
+  max_value: 420,
+});
+const WALLET_OPTION = Object.freeze({
+  type: 3, // STRING
+  name: 'wallet',
+  description: 'The Algorand wallet that holds this card.',
+  required: true,
+});
+const CARD_AND_WALLET = Object.freeze([CARD_OPTION, WALLET_OPTION]);
+
+/** Slash command definitions, registered with the Discord API on startup. */
 export const BATTLE_COMMAND = Object.freeze({
   name: 'battle',
   description: 'Battle your Toke Pal NFT. Wins add XP and show on the website leaderboard.',
-  options: [
-    {
-      type: 4, // INTEGER
-      name: 'card',
-      description: 'Your Toke Pal number (1 to 420).',
-      required: true,
-      min_value: 1,
-      max_value: 420,
-    },
-    {
-      type: 3, // STRING
-      name: 'wallet',
-      description: 'The Algorand wallet that holds this card.',
-      required: true,
-    },
-  ],
+  options: CARD_AND_WALLET,
 });
+const GAUNTLET_COMMAND = Object.freeze({
+  name: 'gauntlet',
+  description: 'Fight 3 rivals in a row with your Toke Pal. Wins add XP and seeds.',
+  options: CARD_AND_WALLET,
+});
+const DAILY_COMMAND = Object.freeze({
+  name: 'daily',
+  description: "Fight today's puzzle with your Toke Pal. Same rivals and rolls for all players.",
+  options: CARD_AND_WALLET,
+});
+const PAL_COMMAND = Object.freeze({
+  name: 'pal',
+  description: 'Show one of your Toke Pals: level, XP, care bond, wins and move.',
+  options: CARD_AND_WALLET,
+});
+const CARE_COMMAND = Object.freeze({
+  name: 'care',
+  description: 'Show care status for one Toke Pal and the time until the next care.',
+  options: CARD_AND_WALLET,
+});
+const SEEDS_COMMAND = Object.freeze({
+  name: 'seeds',
+  description: 'Show your HSED seed balance and claim status.',
+  options: [WALLET_OPTION],
+});
+const LEADERBOARD_COMMAND = Object.freeze({
+  name: 'leaderboard',
+  description: 'Show the top Toke Pal cards and top wallets by XP and wins.',
+});
+const PRICE_COMMAND = Object.freeze({
+  name: 'price',
+  description: 'Show the current Toke Pal price and how many are left.',
+});
+const HELP_COMMAND = Object.freeze({
+  name: 'help',
+  description: 'Show the Toke Pals commands, the game link and the care rules.',
+});
+export const DISCORD_COMMANDS = Object.freeze([
+  BATTLE_COMMAND,
+  GAUNTLET_COMMAND,
+  DAILY_COMMAND,
+  PAL_COMMAND,
+  CARE_COMMAND,
+  SEEDS_COMMAND,
+  LEADERBOARD_COMMAND,
+  PRICE_COMMAND,
+  HELP_COMMAND,
+]);
+const COMMAND_NAMES = new Set(DISCORD_COMMANDS.map((command) => command.name));
+const BATTLE_COMMANDS = new Set(['battle', 'gauntlet', 'daily']);
 
 /** True when a Discord interaction signature matches the app public key. */
 export function verifyDiscordRequest({ publicKey, signature, timestamp, rawBody } = {}) {
@@ -136,7 +196,10 @@ export function buildBattleMessage(
   const won = Boolean(view?.won);
 
   const description = [];
-  description.push(`Arena: ${view?.arena || 'unknown'} · Round ${Math.max(1, Number(view?.round) || 1)}`);
+  const modeLabel = MODE_LABELS[view?.mode] || MODE_LABELS.normal;
+  description.push(
+    `${modeLabel} · Arena: ${view?.arena || 'unknown'} · Round ${Math.max(1, Number(view?.round) || 1)}`
+  );
   const home = [];
   if (player?.homeBonus) home.push(`your ${player.pal}`);
   if (enemy?.homeBonus) home.push(`rival ${enemy.pal}`);
@@ -250,12 +313,12 @@ function errorMessage(err) {
   return 'Something went wrong. Please try again.';
 }
 
-function errorPayload(message) {
+function errorPayload(message, title = 'Battle stopped') {
   return {
     allowed_mentions: { parse: [] },
     embeds: [
       {
-        title: 'Battle stopped',
+        title,
         description: String(message || 'Something went wrong. Please try again.').slice(0, 500),
         color: 0xef4444,
         footer: { text: 'Toke Pals' },
@@ -263,6 +326,192 @@ function errorPayload(message) {
     ],
     components: [],
   };
+}
+
+function infoPayload(embed) {
+  return {
+    allowed_mentions: { parse: [] },
+    embeds: [{ color: 0x8b5cf6, footer: { text: 'Toke Pals' }, ...embed }],
+    components: [],
+  };
+}
+
+function playLinkOf(baseUrl) {
+  return `${baseUrlOf(baseUrl)}${PLAY_PATH}`;
+}
+
+/** Help text with all commands, the game link and the care rules. */
+export function buildHelpMessage({ baseUrl = '' } = {}) {
+  const link = playLinkOf(baseUrl);
+  return infoPayload({
+    title: 'Toke Pals commands',
+    url: link,
+    description: [
+      `[Open the game](${link})`,
+      '',
+      '**Battles**',
+      '`/battle card:<n> wallet:<addr>` — One fight. Use the buttons to play each round.',
+      '`/gauntlet card:<n> wallet:<addr>` — Three rivals in a row. HP carries over.',
+      '`/daily card:<n> wallet:<addr>` — Today\'s puzzle. Same rivals and rolls for all.',
+      '',
+      '**Your pals**',
+      '`/pal card:<n> wallet:<addr>` — Level, XP, wins, care bond and signature move.',
+      '`/care card:<n> wallet:<addr>` — Care status and the time until the next care.',
+      '`/seeds wallet:<addr>` — HSED seed balance and claim status.',
+      '',
+      '**Game info**',
+      '`/leaderboard` — Top cards and top wallets by XP and wins.',
+      '`/price` — Current pal price and how many are left.',
+      '',
+      '**Care rules**',
+      'Poke gives XP. Treat gives HSED seeds. Pet gives bonus bond. Care never changes battle power. One reward per action each day.',
+      '',
+      'Replies never show your wallet address.',
+    ].join('\n').slice(0, 4000),
+  });
+}
+
+/** One owned pal: level, XP, record, care bond and signature move. */
+export function buildPalMessage(status, { baseUrl = '' } = {}) {
+  const base = baseUrlOf(baseUrl);
+  const link = `${base}${PLAY_PATH}`;
+  const p = status.progress || {};
+  const care = status.care || {};
+  const move = status.move ? `Move: ${status.move}` : 'Move: unknown';
+  return infoPayload({
+    title: `${status.pal || 'Pal'} · #${status.tokenId}`,
+    url: link,
+    description: `${status.name || status.pal || 'Toke Pal'}${status.holo ? ' · Holo' : ''}\n${move}`,
+    thumbnail: status.tokenId ? { url: `${base}/a/${status.tokenId}.png` } : undefined,
+    fields: [
+      { name: 'Level', value: `Lv ${p.level || 1} · ${p.title || 'New Pal'}`, inline: true },
+      { name: 'XP', value: `${Math.floor(Number(p.xp) || 0)} XP`, inline: true },
+      {
+        name: 'Record',
+        value: `${Math.floor(Number(p.wins) || 0)} wins · ${Math.floor(Number(p.losses) || 0)} losses · best streak ${Math.floor(Number(p.bestStreak) || 0)}`,
+        inline: false,
+      },
+      { name: 'Home arena', value: status.hangout || 'Unknown', inline: true },
+      { name: 'Care bond', value: `${Math.floor(Number(care.bond) || 0)}`, inline: true },
+      {
+        name: 'Rest',
+        value:
+          p.battleCooldownRemainingMs > 0
+            ? `Battle rest ${restText(p.battleCooldownRemainingMs)}`
+            : 'Ready to battle',
+        inline: false,
+      },
+      { name: 'Leaderboard', value: `[Open the game and leaderboard](${link})`, inline: false },
+    ],
+  });
+}
+
+function restText(ms) {
+  const totalMinutes = Math.max(1, Math.ceil((Number(ms) || 0) / 60000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+/** Care status for one pal: cooldown, bond and today's actions. */
+export function buildCareMessage(status, { baseUrl = '', now = () => Date.now() } = {}) {
+  const link = playLinkOf(baseUrl);
+  const care = status.care || {};
+  const wait = Math.max(0, (Number(care.cooldownUntil) || 0) - now());
+  const actions = care.dayActions || {};
+  const mark = (action) => (actions[action] ? 'done today' : 'open today');
+  const rows = [
+    `Poke — ${mark('poke')} (first poke today: +3 XP)`,
+    `Treat — ${mark('treat')} (first treat today: +3 HSED seeds)`,
+    `Pet — ${mark('pet')} (first pet today: +3 bonus bond)`,
+  ];
+  return infoPayload({
+    title: `Care for ${status.pal || 'Pal'} · #${status.tokenId}`,
+    url: link,
+    description:
+      `Next care: ${wait > 0 ? `wait ${careRestLabel(wait)}` : 'ready now'}\n` +
+      `Bond: ${Math.floor(Number(care.bond) || 0)} total · ${Math.floor(Number(care.pointsLeft) || 0)} of ${Math.floor(Number(care.dailyCap) || 30)} bond left today.`,
+    fields: [
+      { name: "Today's care", value: rows.join('\n'), inline: false },
+      { name: 'Rule', value: 'Care never changes battle power. One reward per action each day.', inline: false },
+      { name: 'Open the game', value: `[Care for your pals](${link})`, inline: false },
+    ],
+  });
+}
+
+/** HSED seed balance and claim status. Never shows the wallet address. */
+export function buildSeedsMessage(profile, { baseUrl = '' } = {}) {
+  const link = playLinkOf(baseUrl);
+  const seeds = Math.floor(Number(profile?.seeds) || 0);
+  const claimable = Math.floor(Number(profile?.claimable) || 0);
+  const threshold = Math.floor(Number(profile?.threshold) || 0);
+  const canClaim = Boolean(profile?.canClaim);
+  let claim = `Ready to claim: ${claimable} of ${threshold} seeds needed.`;
+  if (profile?.claimInProgress) claim = 'A seed claim is in progress.';
+  else if (canClaim) claim = `Ready to claim: ${claimable} seeds. Claim them in the game.`;
+  return infoPayload({
+    title: 'HSED seeds',
+    url: link,
+    description: `Seed balance: ${seeds}`,
+    fields: [
+      { name: 'Claim', value: claim, inline: false },
+      { name: 'Open the game', value: `[Claim seeds and play](${link})`, inline: false },
+    ],
+  });
+}
+
+/** Top 5 cards and top 5 wallets. Wallet rows show no address. */
+export function buildLeaderboardMessage(board, { baseUrl = '' } = {}) {
+  const link = playLinkOf(baseUrl);
+  const cards = (Array.isArray(board?.cards) ? board.cards : []).slice(0, 5);
+  const wallets = (Array.isArray(board?.wallets) ? board.wallets : []).slice(0, 5);
+  const cardText = cards.length
+    ? cards
+        .map(
+          (card) =>
+            `#${card.rank || '?'} ${card.pal || 'Pal'} (card ${card.tokenId}) · Lv ${card.level || 1} · ${Math.floor(Number(card.xp) || 0)} XP · ${Math.floor(Number(card.wins) || 0)} wins`
+        )
+        .join('\n')
+    : 'No battles yet.';
+  const walletText = wallets.length
+    ? wallets
+        .map(
+          (wallet) =>
+            `#${wallet.rank || '?'} · ${Math.floor(Number(wallet.cards) || 0)} pals · ${Math.floor(Number(wallet.xp) || 0)} XP · ${Math.floor(Number(wallet.wins) || 0)} wins`
+        )
+        .join('\n')
+    : 'No battles yet.';
+  return infoPayload({
+    title: 'Toke Pals leaderboard',
+    url: link,
+    description: `[Open the game and leaderboard](${link})`,
+    fields: [
+      { name: 'Top cards', value: cardText.slice(0, 1024), inline: false },
+      { name: 'Top wallets', value: walletText.slice(0, 1024), inline: false },
+    ],
+  });
+}
+
+/** Current price, sold count and pals left at this price. */
+export function buildPriceMessage(sale, { baseUrl = '' } = {}) {
+  const link = playLinkOf(baseUrl);
+  const sold = Math.floor(Number(sale?.sold) || 0);
+  const total = Math.floor(Number(sale?.total) || 420);
+  const price = Number(sale?.priceAlgo) || 0;
+  const next = sale?.nextPriceAlgo === null || sale?.nextPriceAlgo === undefined ? null : Number(sale.nextPriceAlgo);
+  const fields = [
+    { name: 'Price', value: `${price} ALGO`, inline: true },
+    { name: 'Sold', value: `${sold} of ${total}`, inline: true },
+    { name: 'Left at this price', value: `${Math.floor(Number(sale?.leftAtPrice) || 0)}`, inline: true },
+  ];
+  if (next !== null) fields.push({ name: 'Next price', value: `${next} ALGO`, inline: false });
+  fields.push({ name: 'Open the game', value: `[Adopt a Toke Pal](${link})`, inline: false });
+  return infoPayload({
+    title: 'Toke Pal price',
+    url: link,
+    description: sold >= total ? 'All 420 pals are adopted.' : 'Price goes up as pals are adopted.',
+    fields,
+  });
 }
 
 function ephemeral(content) {
@@ -278,6 +527,8 @@ export function createDiscordCommands({
   botToken = '',
   guildId = '',
   battles = null,
+  seeds = null,
+  minter = null,
   gameBaseUrl = '',
   fetchImpl = fetch,
   log = console,
@@ -362,7 +613,7 @@ export function createDiscordCommands({
           Authorization: `Bot ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify([BATTLE_COMMAND]),
+        body: JSON.stringify(DISCORD_COMMANDS),
       });
       if (!response?.ok) {
         if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
@@ -406,12 +657,62 @@ export function createDiscordCommands({
     }
   }
 
+  function requireWallet(options) {
+    const wallet = String(options.wallet || '').trim();
+    if (!wallet) throw new AppError(400, 'Add the Algorand wallet that holds the card.', 'BAD_ADDRESS');
+    return wallet;
+  }
+
+  async function runCommand(name, options, userId) {
+    if (BATTLE_COMMANDS.has(name)) {
+      if (!battles) throw new Error('Battle service is not ready.');
+      if (!userId) {
+        throw new AppError(400, `Use /${name} in a Discord server or DM with a user account.`, 'BAD_DISCORD_USER');
+      }
+      const wallet = requireWallet(options);
+      const view = await battles.startBattle({
+        address: wallet,
+        tokenId: Number(options.card),
+        mode: name === 'battle' ? 'normal' : name,
+        baseUrl: base(),
+        discordUserId: userId,
+      });
+      return buildBattleMessage(view, { baseUrl: base(), now });
+    }
+    if (name === 'pal' || name === 'care') {
+      if (!battles || typeof battles.cardStatus !== 'function') {
+        throw new Error('Pal service is not ready.');
+      }
+      const status = await battles.cardStatus({
+        address: requireWallet(options),
+        tokenId: Number(options.card),
+      });
+      return name === 'pal'
+        ? buildPalMessage(status, { baseUrl: base() })
+        : buildCareMessage(status, { baseUrl: base(), now });
+    }
+    if (name === 'seeds') {
+      if (!seeds || typeof seeds.profileFor !== 'function') throw new Error('Seed service is not ready.');
+      const profile = await seeds.profileFor(requireWallet(options));
+      return buildSeedsMessage(profile, { baseUrl: base() });
+    }
+    if (name === 'leaderboard') {
+      if (!battles) throw new Error('Leaderboard is not ready.');
+      return buildLeaderboardMessage(await battles.leaderboard(), { baseUrl: base() });
+    }
+    if (name === 'price') {
+      if (!minter || typeof minter.saleInfo !== 'function') throw new Error('Sale is not ready.');
+      return buildPriceMessage(minter.saleInfo(), { baseUrl: base() });
+    }
+    return buildHelpMessage({ baseUrl: base() });
+  }
+
   function handleCommand(interaction) {
-    const name = String(interaction?.data?.name || '');
-    if (name !== 'battle') {
+    const name = String(interaction?.data?.name || '').trim().toLowerCase();
+    if (!COMMAND_NAMES.has(name)) {
       return {
         status: 200,
-        body: ephemeral('Use /battle to fight with your Toke Pal.'),
+        body: ephemeral('Use /help to see the Toke Pals commands.'),
         done: null,
       };
     }
@@ -421,29 +722,16 @@ export function createDiscordCommands({
     }
     const userId = String(interaction?.member?.user?.id || interaction?.user?.id || '').trim();
     // Defer first: Discord needs an answer within 3 seconds, and the
-    // ownership check or seed reward can take longer.
+    // ownership check or chain lookup can take longer.
     const done = (async () => {
       let payload;
       try {
-        if (!battles) throw new Error('Battle service is not ready.');
-        if (!userId) {
-          throw new AppError(400, 'Use /battle in a Discord server or DM with a user account.', 'BAD_DISCORD_USER');
-        }
-        const card = Number(options.card);
-        const wallet = String(options.wallet || '').trim();
-        if (!wallet) {
-          throw new AppError(400, 'Add the Algorand wallet that holds the card.', 'BAD_ADDRESS');
-        }
-        const view = await battles.startBattle({
-          address: wallet,
-          tokenId: card,
-          mode: 'normal',
-          baseUrl: base(),
-          discordUserId: userId,
-        });
-        payload = buildBattleMessage(view, { baseUrl: base(), now });
+        payload = await runCommand(name, options, userId);
       } catch (err) {
-        payload = errorPayload(errorMessage(err));
+        payload = errorPayload(
+          errorMessage(err),
+          BATTLE_COMMANDS.has(name) ? 'Battle stopped' : 'Toke Pals'
+        );
       }
       await updateOriginal(interaction, payload);
     })();

@@ -643,6 +643,34 @@ export function createBattleManager({
     return { mode: 'real', tokenId, chain, progress };
   }
 
+  /** Public status for one card a wallet holds: stats, care and rests. */
+  async function cardStatus({ address, tokenId: rawTokenId }) {
+    const tokenId = parseTokenId(rawTokenId);
+    const owner = String(address || '').trim();
+    await validateOwnership(tokenId, owner);
+    const token = collection.getToken(tokenId);
+    const at = now();
+    const data = await store.withLock(async () => {
+      ensureProgress();
+      ensureCare();
+      return {
+        progress: publicProgress(tokenId, rawEntry(keyFor(tokenId)), at),
+        care: careSummary(store.state.care[keyFor(tokenId)], at, tokenId),
+      };
+    });
+    return {
+      mode: 'real',
+      tokenId,
+      name: token.name,
+      pal: token.pal,
+      holo: Boolean(token.holo),
+      hangout: token.hangout,
+      move: token.move,
+      progress: data.progress,
+      care: data.care,
+    };
+  }
+
   /**
    * Top cards by Mastery XP, with the wallet that holds each one on chain now.
    * The sale record is only a fallback when the indexer cannot answer.
@@ -2545,6 +2573,7 @@ export function createBattleManager({
 
   return {
     progressFor,
+    cardStatus,
     addXp,
     care,
     podCare,
