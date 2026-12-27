@@ -859,6 +859,24 @@ if (isMain) {
       console.warn('[royal] startup finalize failed:', err?.message || err);
     }
   });
+  // Say which Discord bot settings are present. Names only, never values.
+  if (discordCommands.enabled) {
+    console.log(
+      `Discord /battle: on | slash command: ${
+        discordCommands.canRegister
+          ? 'ready'
+          : `off (DISCORD_APPLICATION_ID ${
+              /^\d{17,20}$/.test(config.discordApplicationId || '') ? 'ok' : 'missing or bad'
+            }, DISCORD_BOT_TOKEN ${config.discordBotToken ? 'ok' : 'missing'})`
+      }`
+    );
+  } else {
+    console.log(
+      `Discord /battle: off (DISCORD_PUBLIC_KEY ${
+        config.discordPublicKey ? 'is not a 64-character hex key' : 'is missing'
+      })`
+    );
+  }
   // Register the /battle slash command when Discord bot settings are set.
   if (discordCommands.canRegister) {
     discordCommands.registerCommands().catch(() => {});
