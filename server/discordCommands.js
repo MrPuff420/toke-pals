@@ -672,10 +672,10 @@ export function createDiscordCommands({
   // single POST/PATCH calls in a row hit 429 and the list never finishes.
   // Commands that already exist with the same name do not count as new
   // creates toward the daily limit (200 per day, per guild).
-  const MAX_REGISTER_WAIT_MS = 24 * 60 * 60 * 1000;
   // A saved wait longer than one hour is not trusted. Command writes never
   // wait that long for a normal limit; the old unit bug saved 17 hours from
-  // a 61 second millisecond reply. Drop it and try once now.
+  // a 61 second millisecond reply. Drop it and try once now. The same cap
+  // limits any wait read from a 429 reply.
   const TRUSTED_WAIT_MS = 60 * 60 * 1000;
   let retryTimer = null;
 
@@ -696,40 +696,42 @@ export function createDiscordCommands({
 
   /**
    * Wait time Discord asked for: the raw value, its unit and safe milliseconds.
-   * Discord documents retry_after as seconds, but some 429 replies send
-   * milliseconds (for example 61461 for about 61 seconds). Read as seconds,
-   * that value made the server wait 17 hours. A value 100 times bigger than
-   * the reset-after or retry-after header can only be milliseconds.
+   * Discord documents retry_after in seconds, but some 429 replies send
+   * milliseconds in the body, in the headers, or in both (for example 52973
+   * for 53 seconds or 61461 for 61 seconds). A whole number of 1000 or more,
+   * or any value above one hour, is read as milliseconds. When the reply has
+   * more than one value, the shortest wait wins so one odd value cannot stall
+   * the start.
    */
   function retryWait(response, body) {
-    const headerSec = Number(response?.headers?.get?.('retry-after'));
-    const resetSec = Number(response?.headers?.get?.('x-ratelimit-reset-after'));
-    const bodyRaw = Number(body?.retry_after);
-    const headerRef = resetSec > 0 ? resetSec : headerSec > 0 ? headerSec : 0;
-    let asked = 0;
-    let unit = 's';
-    let source = 'not given';
-    if (bodyRaw > 0) {
-      source = 'body';
-      if ((headerRef > 0 && bodyRaw > headerRef * 100) || (headerRef === 0 && Number.isInteger(bodyRaw) && bodyRaw >= 10000)) {
-        asked = bodyRaw / 1000;
-        unit = 'ms';
-      } else {
-        asked = bodyRaw;
-      }
-    } else if (headerSec > 0) {
-      asked = headerSec;
-      source = 'header';
-    } else if (resetSec > 0) {
-      asked = resetSec;
-      source = 'reset header';
+    const headerNumber = (name) => {
+      const raw = response?.headers?.get?.(name);
+      if (raw === undefined || raw === null || raw === '') return 0;
+      const num = Number(raw);
+      return Number.isFinite(num) && num > 0 ? num : 0;
+    };
+    const readSeconds = (value) => {
+      if (!Number.isFinite(value) || value <= 0) return null;
+      const millis = value > 3600 || (value >= 1000 && Number.isInteger(value));
+      return {
+        raw: millis ? Math.round(value) : value,
+        unit: millis ? 'ms' : 's',
+        seconds: millis ? value / 1000 : value,
+      };
+    };
+    const values = [
+      readSeconds(Number(body?.retry_after)),
+      readSeconds(headerNumber('retry-after')),
+      readSeconds(headerNumber('x-ratelimit-reset-after')),
+    ].filter(Boolean);
+    if (!values.length) {
+      return { raw: null, unit: 's', ms: 60_000 };
     }
-    const seconds = asked > 0 ? asked : 60;
+    const pick = values.reduce((best, item) => (item.seconds < best.seconds ? item : best));
     return {
-      raw: asked > 0 ? (unit === 'ms' ? Math.round(asked * 1000) : asked) : null,
-      unit: asked > 0 ? unit : 's',
-      source,
-      ms: Math.min(Math.max(seconds * 1000, 1000), MAX_REGISTER_WAIT_MS),
+      raw: pick.raw,
+      unit: pick.unit,
+      ms: Math.min(Math.max(Math.round(pick.seconds * 1000), 1000), TRUSTED_WAIT_MS),
     };
   }
 
@@ -875,7 +877,7 @@ export function createDiscordCommands({
       }
       await saveRetryAt(0);
     } else if (waitLeft > 0) {
-      const waitMs = Math.min(waitLeft, MAX_REGISTER_WAIT_MS);
+      const waitMs = waitLeft;
       if (!quiet) {
         log.warn?.(
           `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitMs / 1000)} seconds.`

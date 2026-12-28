@@ -4217,6 +4217,68 @@ try {
     `the log shows the millisecond wait: ${JSON.stringify(msLog)}`
   );
 
+  // The same bug can hit a GET (for example 52973 for about 53 seconds), and
+  // the headers can also carry milliseconds. The short wait is used.
+  const getTimers = [];
+  const getLog = [];
+  let getNow = 6_000_000;
+  const getLedger = {
+    state: { discord: {} },
+    withLock: async (task) => task(),
+    save: async () => {},
+  };
+  const getRegistrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    store: getLedger,
+    now: () => getNow,
+    setTimer: (fn, ms) => {
+      getTimers.push(ms);
+      return { unref() {} };
+    },
+    log: {
+      warn: (...args) => getLog.push(args.join(' ')),
+      log: (...args) => getLog.push(args.join(' ')),
+    },
+    fetchImpl: async (url, options = {}) => {
+      const limited = {
+        message: 'You are being rate limited.',
+        retry_after: 52973,
+        global: false,
+      };
+      return {
+        ok: false,
+        status: 429,
+        headers: {
+          get: (name) =>
+            name === 'retry-after' || name === 'x-ratelimit-reset-after' ? '52973' : null,
+        },
+        json: async () => limited,
+        text: async () => JSON.stringify(limited),
+      };
+    },
+  });
+  process.env.SUPPRESS_ERROR_LOGS = '';
+  assert.equal(await getRegistrar.registerCommands(), false, 'the millisecond GET 429 stops the start for now');
+  process.env.SUPPRESS_ERROR_LOGS = '1';
+  assert.deepEqual(getTimers, [52973], 'a millisecond GET wait is read as milliseconds');
+  assert.equal(
+    getLedger.state.discord.registerRetryAt,
+    getNow + 52973,
+    'the saved wait is about 53 seconds, not 14 hours'
+  );
+  assert.ok(
+    getLog.some(
+      (line) =>
+        line.includes('rate limited on GET commands') &&
+        line.includes('retry_after 52973ms') &&
+        line.includes('Trying again in 53 seconds')
+    ),
+    `the log shows the short GET wait: ${JSON.stringify(getLog)}`
+  );
+
   // A saved wait longer than one hour (from the old unit bug) is dropped,
   // so a deploy is not stuck waiting 17 hours.
   const staleTimers = [];
