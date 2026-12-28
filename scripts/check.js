@@ -3847,6 +3847,11 @@ try {
   assert.ok(!linkedPalText.includes(linkAddress), '/pal hides the linked wallet address');
   const linkedSeeds = await runDiscordCommand('seeds');
   assert.ok(JSON.stringify(linkedSeeds).includes('Seed balance: 25'), '/seeds uses the linked wallet');
+  const linkedNoCard = await runDiscordCommand('pal');
+  assert.ok(
+    JSON.stringify(linkedNoCard).includes('Pick a card from the list or type its number'),
+    '/pal asks for a card when the card option is skipped'
+  );
   duelNow += 1;
   duelStore.state.progress['8'] = {
     xp: 0,
@@ -3945,6 +3950,21 @@ try {
     false,
     'the wallet option is optional after /link'
   );
+  // Discord rule: required options must come before optional ones. A required
+  // card after the optional wallet made Discord refuse the whole command list.
+  for (const command of registered) {
+    let sawOptional = false;
+    for (const option of command.options || []) {
+      if (option.required) {
+        assert.ok(
+          !sawOptional,
+          `/${command.name} lists a required option after an optional one`
+        );
+      } else {
+        sawOptional = true;
+      }
+    }
+  }
   const linkCommand = registered.find((command) => command.name === 'link');
   assert.equal((linkCommand.options || []).length, 0, '/link takes no options');
   const cardOption = registered[0].options.find((opt) => opt.name === 'card');

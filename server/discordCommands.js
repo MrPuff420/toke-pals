@@ -85,11 +85,14 @@ const WALLET_OPTION = Object.freeze({
 // Card is a text option with autocomplete: Discord asks this server for the
 // cards the wallet holds while the player types, and the player can still
 // type a card number if the list is slow.
+// Discord rejects a command when a required option comes after an optional
+// one. So both options are optional in the definition, wallet stays first for
+// the card list, and the server asks for the card itself when it is missing.
 const CARD_OPTION = Object.freeze({
   type: 3, // STRING
   name: 'card',
   description: 'Pick a card this wallet holds, or type its number (1 to 420).',
-  required: true,
+  required: false,
   autocomplete: true,
 });
 // Wallet comes first so the card list can use it while the player types.
