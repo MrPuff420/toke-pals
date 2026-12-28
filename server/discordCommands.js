@@ -592,6 +592,11 @@ export function createDiscordCommands({
   fetchImpl = fetch,
   log = console,
   now = () => Date.now(),
+  sleep = (ms) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      if (typeof timer.unref === 'function') timer.unref();
+    }),
 } = {}) {
   const key = String(publicKey || '').trim();
   const appId = String(applicationId || '').trim();
@@ -665,30 +670,96 @@ export function createDiscordCommands({
     }
   }
 
-  /** Register the /battle slash command. Needs the bot token. */
+  // Discord limits command writes. A 429 says when to try again; the free
+  // host wakes many times, so the list is only sent when it changed.
+  const MAX_REGISTER_TRIES = 5;
+  const MAX_REGISTER_WAIT_MS = 15 * 60 * 1000;
+
+  /** Keep only the fields we send, so a stored list can be compared. */
+  function commandShape(list) {
+    if (!Array.isArray(list)) return null;
+    return list
+      .map((command) => ({
+        name: String(command?.name || ''),
+        description: String(command?.description || ''),
+        options: (Array.isArray(command?.options) ? command.options : []).map((option) => ({
+          type: option?.type,
+          name: option?.name,
+          description: option?.description,
+          required: Boolean(option?.required),
+          autocomplete: Boolean(option?.autocomplete),
+        })),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** True when Discord already lists exactly these commands. */
+  async function alreadyRegistered(url) {
+    try {
+      const response = await request(url, {
+        method: 'GET',
+        headers: { Authorization: `Bot ${token}` },
+      });
+      if (!response?.ok) return false;
+      const list = await response.json();
+      return (
+        JSON.stringify(commandShape(list)) === JSON.stringify(commandShape(DISCORD_COMMANDS))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** Register all slash commands. Needs the bot token. */
   async function registerCommands() {
     if (!canRegister) return false;
     const url = `${DISCORD_API}/applications/${appId}${guild ? `/guilds/${guild}` : ''}/commands`;
-    try {
-      const response = await request(url, {
-        method: 'PUT',
-        headers: {
-          // Discord bot auth uses the "Bot " scheme, not "Bearer".
-          Authorization: `Bot ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(DISCORD_COMMANDS),
-      });
-      if (!response?.ok) {
-        if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
-          let reason = '';
-          try {
-            const body = await response.json();
-            const bits = [body?.message, body?.code ? `code ${body.code}` : '', body?.errors ? JSON.stringify(body.errors) : ''];
-            reason = bits.filter(Boolean).join(' | ').slice(0, 300);
-          } catch {
-            reason = '';
+    const quiet = process.env.SUPPRESS_ERROR_LOGS === '1';
+    if (await alreadyRegistered(url)) {
+      if (!quiet) log.log?.('[discord] commands are already up to date');
+      return true;
+    }
+    for (let attempt = 1; attempt <= MAX_REGISTER_TRIES; attempt += 1) {
+      try {
+        const response = await request(url, {
+          method: 'PUT',
+          headers: {
+            // Discord bot auth uses the "Bot " scheme, not "Bearer".
+            Authorization: `Bot ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(DISCORD_COMMANDS),
+        });
+        if (response?.ok) {
+          if (!quiet) log.log?.('[discord] commands registered');
+          return true;
+        }
+        let body = null;
+        try {
+          body = await response.json();
+        } catch {
+          body = null;
+        }
+        if (response?.status === 429 && attempt < MAX_REGISTER_TRIES) {
+          const headerSec = Number(response?.headers?.get?.('retry-after'));
+          const bodySec = Number(body?.retry_after);
+          const seconds = bodySec > 0 ? bodySec : headerSec > 0 ? headerSec : 60;
+          const waitMs = Math.min(Math.max(seconds * 1000, 1000), MAX_REGISTER_WAIT_MS);
+          if (!quiet) {
+            log.warn?.(
+              `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitMs / 1000)} seconds.`
+            );
           }
+          await sleep(waitMs);
+          continue;
+        }
+        if (!quiet) {
+          const bits = [
+            body?.message,
+            body?.code ? `code ${body.code}` : '',
+            body?.errors ? JSON.stringify(body.errors) : '',
+          ];
+          const reason = bits.filter(Boolean).join(' | ').slice(0, 300);
           let hint = '';
           if (response?.status === 401 || response?.status === 403) {
             const issue = describeBotToken({ token, applicationId: appId, publicKey: key });
@@ -701,24 +772,21 @@ export function createDiscordCommands({
             }
           }
           log.warn?.(
-            `[discord] /battle registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint}`
+            `[discord] command registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint}`
+          );
+        }
+        return false;
+      } catch (err) {
+        if (!quiet) {
+          log.warn?.(
+            '[discord] command registration failed:',
+            err?.name === 'AbortError' ? 'timeout' : 'network error'
           );
         }
         return false;
       }
-      if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
-        log.log?.('[discord] /battle command registered');
-      }
-      return true;
-    } catch (err) {
-      if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
-        log.warn?.(
-          '[discord] /battle registration failed:',
-          err?.name === 'AbortError' ? 'timeout' : 'network error'
-        );
-      }
-      return false;
     }
+    return false;
   }
 
   function requireWallet(options, userId) {

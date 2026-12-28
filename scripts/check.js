@@ -27,6 +27,7 @@ import {
   createDiscordCommands,
   buildBattleMessage,
   BATTLE_COMMAND,
+  DISCORD_COMMANDS,
   cleanBotToken,
   describeBotToken,
 } from '../server/discordCommands.js';
@@ -3930,15 +3931,16 @@ try {
     'Discord links open the game, not GitHub Pages'
   );
   assert.equal(await registrar.registerCommands(), true);
-  assert.equal(regCalls.length, 1);
-  assert.equal(regCalls[0].method, 'PUT');
+  assert.equal(regCalls.length, 2);
+  assert.equal(regCalls[0].method, 'GET', 'the server reads the current command list first');
+  assert.equal(regCalls[1].method, 'PUT');
   assert.equal(
-    regCalls[0].url,
+    regCalls[1].url,
     `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
   );
   // Discord bot auth needs "Bot <token>"; "Bearer" gets a 401.
-  assert.equal(regCalls[0].headers.Authorization, 'Bot test-bot-token');
-  const registered = JSON.parse(regCalls[0].body);
+  assert.equal(regCalls[1].headers.Authorization, 'Bot test-bot-token');
+  const registered = JSON.parse(regCalls[1].body);
   assert.deepEqual(
     registered.map((command) => command.name),
     ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'link', 'help']
@@ -3979,6 +3981,62 @@ try {
     ),
     'every card option uses the wallet card list'
   );
+
+  // A wake-up with the same command list skips the PUT and saves the limit.
+  const sameCalls = [];
+  const sameRegistrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    fetchImpl: async (url, options = {}) => {
+      sameCalls.push({ url: String(url), method: options.method });
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          DISCORD_COMMANDS.map((command) => ({ id: '1', application_id: TEST_DISCORD_APP_ID, ...command })),
+        text: async () => '[]',
+      };
+    },
+    log: quietLog,
+  });
+  assert.equal(await sameRegistrar.registerCommands(), true);
+  assert.deepEqual(
+    sameCalls.map((call) => call.method),
+    ['GET'],
+    'an unchanged command list is not sent again'
+  );
+
+  // A 429 waits for retry_after and tries the PUT again.
+  const rateCalls = [];
+  let rateWaited = 0;
+  const rateRegistrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    fetchImpl: async (url, options = {}) => {
+      rateCalls.push(options.method);
+      if (options.method === 'PUT' && rateCalls.filter((m) => m === 'PUT').length === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: () => null },
+          json: async () => ({ message: 'You are being rate limited.', retry_after: 2 }),
+          text: async () => '{}',
+        };
+      }
+      return { ok: true, status: 200, json: async () => ([]), text: async () => '[]' };
+    },
+    sleep: async (ms) => {
+      rateWaited += ms;
+    },
+    log: quietLog,
+  });
+  assert.equal(await rateRegistrar.registerCommands(), true, 'a 429 is retried');
+  assert.deepEqual(rateCalls, ['GET', 'PUT', 'PUT']);
+  assert.equal(rateWaited, 2000, 'the retry waits for retry_after');
 
   // HTTP endpoint: PING passes Discord signature checks, bad signatures fail.
   const httpSigned = (payload, key = discordKeys.privateKey) => {
