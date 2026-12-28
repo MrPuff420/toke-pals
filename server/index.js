@@ -892,7 +892,7 @@ if (isMain) {
     console.log(
       `Discord /battle: on | slash command: ${
         discordCommands.canRegister
-          ? 'ready'
+          ? `ready (${discordCommands.commandScope} scope)`
           : `off (DISCORD_APPLICATION_ID ${
               /^\d{17,20}$/.test(config.discordApplicationId || '') ? 'ok' : 'missing or bad'
             }, DISCORD_BOT_TOKEN ${botTokenHint})`
@@ -905,8 +905,13 @@ if (isMain) {
       })`
     );
   }
-  // Register the /battle slash command when Discord bot settings are set.
+  // Register the slash commands when Discord bot settings are set.
   if (discordCommands.canRegister) {
+    if (discordCommands.commandScope === 'global') {
+      console.log(
+        '[discord] DISCORD_GUILD_ID is not set: commands are global and can take up to one hour to show. Set DISCORD_GUILD_ID to the server ID for instant commands.'
+      );
+    }
     discordCommands.registerCommands().catch(() => {});
   }
   // Discord news posts that depend on the clock: daily sale recap and the

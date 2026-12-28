@@ -666,11 +666,12 @@ export function createDiscordCommands({
     }
   }
 
-  // Discord limits command routes. A full overwrite (PUT) of the global list
-  // is the most limited, so the server reads the list first and only creates
-  // the missing commands or edits the ones that changed. When Discord answers
-  // 429, its wait time is saved in the ledger, so a later wake does not ask
-  // too early, and a timer retries when the wait ends.
+  // The server reads the current list first and sends nothing when it already
+  // matches. When it differs, one bulk overwrite (PUT) sends the whole list in
+  // a single request. Discord's command routes have a small request limit, so
+  // single POST/PATCH calls in a row hit 429 and the list never finishes.
+  // Commands that already exist with the same name do not count as new
+  // creates toward the daily limit (200 per day, per guild).
   const MAX_REGISTER_WAIT_MS = 24 * 60 * 60 * 1000;
   // A saved wait longer than one hour is not trusted. Command writes never
   // wait that long for a normal limit; the old unit bug saved 17 hours from
@@ -770,6 +771,10 @@ export function createDiscordCommands({
       } else {
         hint = ' | Discord does not accept the bot token. Reset it on the Bot page and save the full new value in Render.';
       }
+    }
+    if (Number(body?.code) === 30034) {
+      hint =
+        ' | Daily command create limit (200) is reached. New commands must wait until it resets (midnight UTC).';
     }
     log.warn?.(
       `[discord] command registration failed with status ${status}${reason ? `: ${reason}` : ''}${hint}`
@@ -904,8 +909,6 @@ export function createDiscordCommands({
     const known = new Map(
       (Array.isArray(existing) ? existing : []).map((command) => [String(command?.name || ''), command])
     );
-    // A missing command is created with POST. A changed one is edited with
-    // PATCH by its id, so existing commands are not created again.
     const changed = DISCORD_COMMANDS.filter((command) => {
       const found = known.get(command.name);
       return !found || !sameCommandSent(found, command);
@@ -914,15 +917,11 @@ export function createDiscordCommands({
       if (!quiet) log.log?.('[discord] commands are already up to date');
       return true;
     }
-    for (const command of changed) {
-      const found = known.get(command.name);
-      const id = String(found?.id || '').trim();
-      const method = id ? 'PATCH' : 'POST';
-      const target = id ? `${url}/${id}` : url;
-      const result = await writeCommand(target, `${method} /${command.name}`, method, command);
-      if (result.rateLimited) return holdOff(result.call, result.response, result.body);
-      if (!result.ok) return false;
-    }
+    // One PUT sends the full list in one request. Existing commands keep
+    // their id and are only edited in place by Discord.
+    const result = await writeCommand(url, 'PUT commands', 'PUT', DISCORD_COMMANDS);
+    if (result.rateLimited) return holdOff(result.call, result.response, result.body);
+    if (!result.ok) return false;
     if (!quiet) log.log?.('[discord] commands registered');
     return true;
   }
@@ -1154,6 +1153,7 @@ export function createDiscordCommands({
   return {
     enabled,
     canRegister,
+    commandScope: guild ? 'guild' : 'global',
     handleInteraction,
     registerCommands,
   };

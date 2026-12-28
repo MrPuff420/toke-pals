@@ -3931,24 +3931,21 @@ try {
     'Discord links open the game, not GitHub Pages'
   );
   assert.equal(await registrar.registerCommands(), true);
-  assert.equal(regCalls.length, 11);
+  assert.equal(regCalls.length, 2, 'one read and one write request');
   assert.equal(regCalls[0].method, 'GET', 'the server reads the current command list first');
+  assert.equal(regCalls[1].method, 'PUT', 'the full list goes in one bulk overwrite request');
   assert.ok(
-    regCalls.slice(1).every((call) => call.method === 'POST'),
-    'missing commands are created one by one'
+    regCalls.every((call) => call.method !== 'POST' && call.method !== 'PATCH'),
+    'commands are not sent one by one, which trips the route limit'
   );
-  assert.ok(
-    regCalls.slice(1).every(
-      (call) => call.url === `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
-    )
-  );
-  assert.ok(
-    regCalls.every((call) => call.method !== 'PUT'),
-    'the full command list is never overwritten'
+  assert.equal(
+    regCalls[1].url,
+    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
   );
   // Discord bot auth needs "Bot <token>"; "Bearer" gets a 401.
-  assert.ok(regCalls.slice(1).every((call) => call.headers.Authorization === 'Bot test-bot-token'));
-  const registered = regCalls.slice(1).map((call) => JSON.parse(call.body));
+  assert.ok(regCalls.every((call) => call.headers.Authorization === 'Bot test-bot-token'));
+  const registered = JSON.parse(regCalls[1].body);
+  assert.equal(registered.length, DISCORD_COMMANDS.length, 'the bulk overwrite carries every command');
   assert.deepEqual(
     registered.map((command) => command.name),
     ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'link', 'help']
@@ -4016,8 +4013,8 @@ try {
     'an unchanged command list is not sent again'
   );
 
-  // An older list is fixed one command at a time: /link is created with POST
-  // and a command with new options is edited with PATCH by its id.
+  // An older list is replaced by one bulk overwrite PUT: /link is added and
+  // the changed /battle options are edited in the same request.
   const oldBattle = {
     ...BATTLE_COMMAND,
     id: 'id-battle',
@@ -4049,23 +4046,42 @@ try {
     log: quietLog,
   });
   assert.equal(await fixRegistrar.registerCommands(), true);
-  assert.deepEqual(fixCalls.map((call) => call.method), ['GET', 'PATCH', 'POST']);
+  assert.deepEqual(fixCalls.map((call) => call.method), ['GET', 'PUT']);
   assert.equal(
     fixCalls[1].url,
-    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands/id-battle`,
-    'a changed command is edited by its id'
+    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`,
+    'a changed list is fixed in one bulk overwrite request'
   );
+  const fixed = JSON.parse(fixCalls[1].body);
   assert.deepEqual(
-    JSON.parse(fixCalls[1].body).options.map((option) => option.required),
+    fixed.find((command) => command.name === 'battle').options.map((option) => option.required),
     [false, false],
     'the edited command gets the new optional options'
   );
+  assert.ok(fixed.some((command) => command.name === 'link'), 'the missing /link command is added');
+
+  // With DISCORD_GUILD_ID, the same single write goes to the guild route so
+  // commands show at once in that server.
+  const guildCalls = [];
+  const guildRegistrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '123456789012345678',
+    fetchImpl: async (url, options = {}) => {
+      guildCalls.push({ url: String(url), method: options.method });
+      return { ok: true, status: 200, json: async () => [], text: async () => '[]' };
+    },
+    log: quietLog,
+  });
+  assert.equal(guildRegistrar.commandScope, 'guild');
+  assert.equal(await guildRegistrar.registerCommands(), true);
+  assert.deepEqual(guildCalls.map((call) => call.method), ['GET', 'PUT']);
   assert.equal(
-    fixCalls[2].url,
-    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
+    guildCalls[1].url,
+    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/guilds/123456789012345678/commands`,
+    'guild commands register on the guild route'
   );
-  assert.equal(JSON.parse(fixCalls[2].body).name, 'link', 'the missing /link command is created');
-  assert.ok(fixCalls.every((call) => call.method !== 'PUT'), 'the full list is never overwritten');
 
   // A 429 saves the wait from retry_after in the ledger and retries after it.
   const rateCalls = [];
@@ -4098,7 +4114,7 @@ try {
       if (options.method === 'GET') {
         return { ok: true, status: 200, json: async () => oldList, text: async () => '[]' };
       }
-      if (options.method === 'POST') {
+      if (options.method === 'PUT') {
         ratePosts += 1;
         if (ratePosts === 1) {
           const limited = { message: 'You are being rate limited.', retry_after: 2 };
@@ -4117,11 +4133,11 @@ try {
   process.env.SUPPRESS_ERROR_LOGS = '';
   assert.equal(await rateRegistrar.registerCommands(), false, 'a 429 stops the writes for now');
   process.env.SUPPRESS_ERROR_LOGS = '1';
-  assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST']);
+  assert.deepEqual(rateCalls, ['GET', 'PUT']);
   assert.deepEqual(rateTimers, [2000], 'the retry waits for retry_after');
   assert.ok(
     rateLog.some(
-      (line) => line.includes('rate limited on POST /link') && line.includes('retry_after 2s')
+      (line) => line.includes('rate limited on PUT commands') && line.includes('retry_after 2s')
     ),
     `the log names the call and the wait: ${JSON.stringify(rateLog)}`
   );
@@ -4132,12 +4148,12 @@ try {
   );
   // A wake during the wait sends nothing to Discord.
   assert.equal(await rateRegistrar.registerCommands(), false);
-  assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST'], 'a wake during the wait sends no request');
+  assert.deepEqual(rateCalls, ['GET', 'PUT'], 'a wake during the wait sends no request');
   assert.deepEqual(rateTimers, [2000, 2000], 'the wait keeps its remaining time');
   // After the wait, the same command write is tried again.
   rateNow += 2001;
   assert.equal(await rateRegistrar.registerCommands(), true, 'the write succeeds after the wait');
-  assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST', 'GET', 'PATCH', 'POST']);
+  assert.deepEqual(rateCalls, ['GET', 'PUT', 'GET', 'PUT']);
 
   // Some Discord 429 replies give retry_after in milliseconds. 61461 means
   // about 61 seconds, not 17 hours.
@@ -4196,7 +4212,7 @@ try {
   );
   assert.ok(
     msLog.some(
-      (line) => line.includes('rate limited on PATCH /battle') && line.includes('retry_after 61461ms')
+      (line) => line.includes('rate limited on PUT commands') && line.includes('retry_after 61461ms')
     ),
     `the log shows the millisecond wait: ${JSON.stringify(msLog)}`
   );
@@ -4232,7 +4248,7 @@ try {
     },
   });
   assert.equal(await staleRegistrar.registerCommands(), true, 'a stale long wait does not block registration');
-  assert.deepEqual(staleCalls, ['GET', 'PATCH', 'POST']);
+  assert.deepEqual(staleCalls, ['GET', 'PUT']);
   assert.equal(staleLedger.state.discord.registerRetryAt, 0, 'the stale wait is cleared');
   assert.deepEqual(staleTimers, []);
 
