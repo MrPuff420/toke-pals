@@ -672,6 +672,10 @@ export function createDiscordCommands({
   // 429, its wait time is saved in the ledger, so a later wake does not ask
   // too early, and a timer retries when the wait ends.
   const MAX_REGISTER_WAIT_MS = 24 * 60 * 60 * 1000;
+  // A saved wait longer than one hour is not trusted. Command writes never
+  // wait that long for a normal limit; the old unit bug saved 17 hours from
+  // a 61 second millisecond reply. Drop it and try once now.
+  const TRUSTED_WAIT_MS = 60 * 60 * 1000;
   let retryTimer = null;
 
   /** Read a response body as JSON when it is JSON, or short text. */
@@ -689,15 +693,41 @@ export function createDiscordCommands({
     }
   }
 
-  /** Wait time Discord asked for: the raw seconds and the safe milliseconds. */
+  /**
+   * Wait time Discord asked for: the raw value, its unit and safe milliseconds.
+   * Discord documents retry_after as seconds, but some 429 replies send
+   * milliseconds (for example 61461 for about 61 seconds). Read as seconds,
+   * that value made the server wait 17 hours. A value 100 times bigger than
+   * the reset-after or retry-after header can only be milliseconds.
+   */
   function retryWait(response, body) {
     const headerSec = Number(response?.headers?.get?.('retry-after'));
     const resetSec = Number(response?.headers?.get?.('x-ratelimit-reset-after'));
-    const bodySec = Number(body?.retry_after);
-    const asked = bodySec > 0 ? bodySec : headerSec > 0 ? headerSec : resetSec > 0 ? resetSec : 0;
+    const bodyRaw = Number(body?.retry_after);
+    const headerRef = resetSec > 0 ? resetSec : headerSec > 0 ? headerSec : 0;
+    let asked = 0;
+    let unit = 's';
+    let source = 'not given';
+    if (bodyRaw > 0) {
+      source = 'body';
+      if ((headerRef > 0 && bodyRaw > headerRef * 100) || (headerRef === 0 && Number.isInteger(bodyRaw) && bodyRaw >= 10000)) {
+        asked = bodyRaw / 1000;
+        unit = 'ms';
+      } else {
+        asked = bodyRaw;
+      }
+    } else if (headerSec > 0) {
+      asked = headerSec;
+      source = 'header';
+    } else if (resetSec > 0) {
+      asked = resetSec;
+      source = 'reset header';
+    }
     const seconds = asked > 0 ? asked : 60;
     return {
-      raw: asked > 0 ? asked : null,
+      raw: asked > 0 ? (unit === 'ms' ? Math.round(asked * 1000) : asked) : null,
+      unit: asked > 0 ? unit : 's',
+      source,
       ms: Math.min(Math.max(seconds * 1000, 1000), MAX_REGISTER_WAIT_MS),
     };
   }
@@ -787,7 +817,7 @@ export function createDiscordCommands({
     if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
       log.warn?.(
         `[discord] rate limited on ${call}: retry_after ${
-          wait.raw === null ? 'not given' : `${wait.raw}s`
+          wait.raw === null ? 'not given' : `${wait.raw}${wait.unit}`
         }. Trying again in ${Math.ceil(wait.ms / 1000)} seconds.`
       );
     }
@@ -832,7 +862,14 @@ export function createDiscordCommands({
     const url = `${DISCORD_API}/applications/${appId}${guild ? `/guilds/${guild}` : ''}/commands`;
     const quiet = process.env.SUPPRESS_ERROR_LOGS === '1';
     const waitLeft = (await readRetryAt()) - now();
-    if (waitLeft > 0) {
+    if (waitLeft > TRUSTED_WAIT_MS) {
+      if (!quiet) {
+        log.warn?.(
+          '[discord] dropping a saved wait longer than one hour and trying once now.'
+        );
+      }
+      await saveRetryAt(0);
+    } else if (waitLeft > 0) {
       const waitMs = Math.min(waitLeft, MAX_REGISTER_WAIT_MS);
       if (!quiet) {
         log.warn?.(

@@ -4139,6 +4139,103 @@ try {
   assert.equal(await rateRegistrar.registerCommands(), true, 'the write succeeds after the wait');
   assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST', 'GET', 'PATCH', 'POST']);
 
+  // Some Discord 429 replies give retry_after in milliseconds. 61461 means
+  // about 61 seconds, not 17 hours.
+  const msTimers = [];
+  const msLog = [];
+  let msNow = 5_000_000;
+  const msLedger = {
+    state: { discord: {} },
+    withLock: async (task) => task(),
+    save: async () => {},
+  };
+  const msRegistrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    store: msLedger,
+    now: () => msNow,
+    setTimer: (fn, ms) => {
+      msTimers.push(ms);
+      return { unref() {} };
+    },
+    log: {
+      warn: (...args) => msLog.push(args.join(' ')),
+      log: (...args) => msLog.push(args.join(' ')),
+    },
+    fetchImpl: async (url, options = {}) => {
+      if (options.method === 'GET') {
+        return { ok: true, status: 200, json: async () => oldList, text: async () => '[]' };
+      }
+      const limited = {
+        message: 'You are being rate limited.',
+        retry_after: 61461,
+        global: false,
+      };
+      return {
+        ok: false,
+        status: 429,
+        headers: {
+          get: (name) =>
+            name === 'retry-after' ? '62' : name === 'x-ratelimit-reset-after' ? '61.461' : null,
+        },
+        json: async () => limited,
+        text: async () => JSON.stringify(limited),
+      };
+    },
+  });
+  process.env.SUPPRESS_ERROR_LOGS = '';
+  assert.equal(await msRegistrar.registerCommands(), false, 'the millisecond 429 stops the writes for now');
+  process.env.SUPPRESS_ERROR_LOGS = '1';
+  assert.deepEqual(msTimers, [61461], 'milliseconds are read as milliseconds');
+  assert.equal(
+    msLedger.state.discord.registerRetryAt,
+    msNow + 61461,
+    'the saved wait is about 61 seconds, not 17 hours'
+  );
+  assert.ok(
+    msLog.some(
+      (line) => line.includes('rate limited on PATCH /battle') && line.includes('retry_after 61461ms')
+    ),
+    `the log shows the millisecond wait: ${JSON.stringify(msLog)}`
+  );
+
+  // A saved wait longer than one hour (from the old unit bug) is dropped,
+  // so a deploy is not stuck waiting 17 hours.
+  const staleTimers = [];
+  let staleNow = 9_000_000;
+  const staleLedger = {
+    state: { discord: { registerRetryAt: staleNow + 17 * 60 * 60 * 1000 } },
+    withLock: async (task) => task(),
+    save: async () => {},
+  };
+  const staleCalls = [];
+  const staleRegistrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    store: staleLedger,
+    now: () => staleNow,
+    setTimer: (fn, ms) => {
+      staleTimers.push(ms);
+      return { unref() {} };
+    },
+    log: quietLog,
+    fetchImpl: async (url, options = {}) => {
+      staleCalls.push(options.method);
+      if (options.method === 'GET') {
+        return { ok: true, status: 200, json: async () => oldList, text: async () => '[]' };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
+    },
+  });
+  assert.equal(await staleRegistrar.registerCommands(), true, 'a stale long wait does not block registration');
+  assert.deepEqual(staleCalls, ['GET', 'PATCH', 'POST']);
+  assert.equal(staleLedger.state.discord.registerRetryAt, 0, 'the stale wait is cleared');
+  assert.deepEqual(staleTimers, []);
+
   // HTTP endpoint: PING passes Discord signature checks, bad signatures fail.
   const httpSigned = (payload, key = discordKeys.privateKey) => {
     const raw = JSON.stringify(payload);
