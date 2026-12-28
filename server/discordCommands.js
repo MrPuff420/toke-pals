@@ -12,7 +12,6 @@
 import crypto from 'node:crypto';
 import { AppError } from './errors.js';
 import { careRestLabel } from '../shared/care.js';
-import { createLinkCode, linkedWallet } from './discordLink.js';
 
 const DISCORD_API = 'https://discord.com/api/v10';
 // Discord links must open the game, not the GitHub Pages art host that
@@ -79,20 +78,17 @@ export function describeBotToken({ token = '', applicationId = '', publicKey = '
 const WALLET_OPTION = Object.freeze({
   type: 3, // STRING
   name: 'wallet',
-  description: 'The Algorand wallet that holds your Toke Pal. Skip it after /link.',
-  required: false,
+  description: 'The Algorand wallet that holds your Toke Pal.',
+  required: true,
 });
 // Card is a text option with autocomplete: Discord asks this server for the
 // cards the wallet holds while the player types, and the player can still
 // type a card number if the list is slow.
-// Discord rejects a command when a required option comes after an optional
-// one. So both options are optional in the definition, wallet stays first for
-// the card list, and the server asks for the card itself when it is missing.
 const CARD_OPTION = Object.freeze({
   type: 3, // STRING
   name: 'card',
   description: 'Pick a card this wallet holds, or type its number (1 to 420).',
-  required: false,
+  required: true,
   autocomplete: true,
 });
 // Wallet comes first so the card list can use it while the player types.
@@ -137,10 +133,6 @@ const PRICE_COMMAND = Object.freeze({
   name: 'price',
   description: 'Show the current Toke Pal price and how many are left.',
 });
-const LINK_COMMAND = Object.freeze({
-  name: 'link',
-  description: 'Get a short code to link your wallet in the game. Then commands skip the wallet option.',
-});
 const HELP_COMMAND = Object.freeze({
   name: 'help',
   description: 'Show the Toke Pals commands, the game link and the care rules.',
@@ -154,7 +146,6 @@ export const DISCORD_COMMANDS = Object.freeze([
   SEEDS_COMMAND,
   LEADERBOARD_COMMAND,
   PRICE_COMMAND,
-  LINK_COMMAND,
   HELP_COMMAND,
 ]);
 const COMMAND_NAMES = new Set(DISCORD_COMMANDS.map((command) => command.name));
@@ -384,15 +375,12 @@ export function buildHelpMessage({ baseUrl = '' } = {}) {
     description: [
       `[Open the game](${link})`,
       '',
-      '**Wallet link**',
-      '`/link` — Get a short code. Enter it in the game and sign once. Then commands use the linked wallet.',
-      '',
-      '**Battles** (wallet is optional after /link)',
+      '**Battles**',
       '`/battle wallet:<addr> card:<n>` — One fight. Start typing in card to pick from the wallet.',
       '`/gauntlet wallet:<addr> card:<n>` — Three rivals in a row. HP carries over.',
       '`/daily wallet:<addr> card:<n>` — Today\'s puzzle. Same rivals and rolls for all.',
       '',
-      '**Your pals** (wallet is optional after /link)',
+      '**Your pals**',
       '`/pal wallet:<addr> card:<n>` — Level, XP, wins, care bond and signature move.',
       '`/care wallet:<addr> card:<n>` — Care status and the time until the next care.',
       '`/seeds wallet:<addr>` — HSED seed balance and claim status.',
@@ -404,28 +392,8 @@ export function buildHelpMessage({ baseUrl = '' } = {}) {
       '**Care rules**',
       'Poke gives XP. Treat gives HSED seeds. Pet gives bonus bond. Care never changes battle power. One reward per action each day.',
       '',
-      'Replies never show your wallet address. Run /link once, then pick cards from the list without typing your wallet.',
+      'Replies never show your wallet address. Add your wallet first: the card list fills in as you type.',
     ].join('\n').slice(0, 4000),
-  });
-}
-
-/** Private /link reply: a short code, the game link and the steps. */
-export function buildLinkMessage({ code, expiresAt, baseUrl = '', now = () => Date.now() } = {}) {
-  const base = baseUrlOf(baseUrl);
-  const link = `${base}${PLAY_PATH}?link=${encodeURIComponent(code || '')}`;
-  const minutes = Math.max(1, Math.ceil((Number(expiresAt) - now()) / 60000));
-  return infoPayload({
-    title: 'Link your wallet to Discord',
-    url: link,
-    description: [
-      `Your code: **${code}**`,
-      `It works for ${minutes} minute${minutes === 1 ? '' : 's'}.`,
-      '',
-      `[Open the game](${link}) and connect your Algorand wallet.`,
-      'Enter the code and sign the request in your wallet.',
-      '',
-      'Then /battle, /gauntlet, /daily, /pal, /care and /seeds use this wallet. You can skip the wallet option.',
-    ].join('\n').slice(0, 2000),
   });
 }
 
@@ -751,8 +719,21 @@ export function createDiscordCommands({
     };
   }
 
+  /**
+   * True when Discord already has this command and the server can use it.
+   * Older Discord copies may use older option flags (required, autocomplete)
+   * or an older card option type. The server accepts both shapes, so only a
+   * missing command or a changed name, description or option name needs a
+   * write. This stops a needless rewrite of the whole list, which is what
+   * tripped Discord's command-route limit.
+   */
   function sameCommandSent(a, b) {
-    return JSON.stringify(commandShape(a)) === JSON.stringify(commandShape(b));
+    const left = commandShape(a);
+    const right = commandShape(b);
+    if (left.name !== right.name || left.description !== right.description) return false;
+    const leftOptions = left.options.map((option) => option.name).sort();
+    const rightOptions = right.options.map((option) => option.name).sort();
+    return JSON.stringify(leftOptions) === JSON.stringify(rightOptions);
   }
 
   /** Say why Discord refused a command write. Never shows the token. */
@@ -928,10 +909,18 @@ export function createDiscordCommands({
     const known = new Map(
       (Array.isArray(existing) ? existing : []).map((command) => [String(command?.name || ''), command])
     );
-    const changed = DISCORD_COMMANDS.filter((command) => {
-      const found = known.get(command.name);
-      return !found || !sameCommandSent(found, command);
-    });
+    // A command that is not in our list (for example an old /link) means the
+    // list must be written once to remove it. Otherwise only a missing or
+    // changed command needs a write.
+    const unknown = (Array.isArray(existing) ? existing : []).some(
+      (command) => !COMMAND_NAMES.has(String(command?.name || ''))
+    );
+    const changed = unknown
+      ? DISCORD_COMMANDS
+      : DISCORD_COMMANDS.filter((command) => {
+          const found = known.get(command.name);
+          return !found || !sameCommandSent(found, command);
+        });
     if (!changed.length) {
       await saveSynced(signature, scope);
       retryAt = 0;
@@ -949,16 +938,10 @@ export function createDiscordCommands({
     return true;
   }
 
-  function requireWallet(options, userId) {
+  function requireWallet(options) {
     const wallet = String(options?.wallet || '').trim();
-    if (wallet) return wallet;
-    const linked = linkedWallet(store, userId);
-    if (linked) return linked;
-    throw new AppError(
-      400,
-      'Add the wallet that holds the card, or run /link to link your wallet once.',
-      'BAD_ADDRESS'
-    );
+    if (!wallet) throw new AppError(400, 'Add the Algorand wallet that holds the card.', 'BAD_ADDRESS');
+    return wallet;
   }
 
   async function cardsInWallet(wallet) {
@@ -982,9 +965,7 @@ export function createDiscordCommands({
     if (!focused || focused.name !== 'card') {
       return { status: 200, body: { type: 8, data: { choices: [] } }, done: null };
     }
-    const userId = String(interaction?.member?.user?.id || interaction?.user?.id || '').trim();
-    const typedWallet = String(options.find((item) => item?.name === 'wallet')?.value ?? '').trim();
-    const wallet = typedWallet || linkedWallet(store, userId);
+    const wallet = String(options.find((item) => item?.name === 'wallet')?.value ?? '').trim();
     const typed = String(focused.value ?? '')
       .trim()
       .toLowerCase()
@@ -1009,19 +990,12 @@ export function createDiscordCommands({
   }
 
   async function runCommand(name, options, userId) {
-    if (name === 'link') {
-      if (!userId) {
-        throw new AppError(400, 'Use /link in a Discord server or DM with a user account.', 'BAD_DISCORD_USER');
-      }
-      const { code, expiresAt } = await createLinkCode({ store, discordUserId: userId, now });
-      return buildLinkMessage({ code, expiresAt, baseUrl: base(), now });
-    }
     if (BATTLE_COMMANDS.has(name)) {
       if (!battles) throw new Error('Battle service is not ready.');
       if (!userId) {
         throw new AppError(400, `Use /${name} in a Discord server or DM with a user account.`, 'BAD_DISCORD_USER');
       }
-      const wallet = requireWallet(options, userId);
+      const wallet = requireWallet(options);
       const view = await battles.startBattle({
         address: wallet,
         tokenId: cardNumber(options.card),
@@ -1036,7 +1010,7 @@ export function createDiscordCommands({
         throw new Error('Pal service is not ready.');
       }
       const status = await battles.cardStatus({
-        address: requireWallet(options, userId),
+        address: requireWallet(options),
         tokenId: cardNumber(options.card),
       });
       return name === 'pal'
@@ -1045,7 +1019,7 @@ export function createDiscordCommands({
     }
     if (name === 'seeds') {
       if (!seeds || typeof seeds.profileFor !== 'function') throw new Error('Seed service is not ready.');
-      const profile = await seeds.profileFor(requireWallet(options, userId));
+      const profile = await seeds.profileFor(requireWallet(options));
       return buildSeedsMessage(profile, { baseUrl: base() });
     }
     if (name === 'leaderboard') {
@@ -1074,8 +1048,8 @@ export function createDiscordCommands({
     }
     const userId = String(interaction?.member?.user?.id || interaction?.user?.id || '').trim();
     // Defer first: Discord needs an answer within 3 seconds, and the
-    // ownership check or chain lookup can take longer. /link answers in private.
-    const deferred = name === 'link' ? { type: 5, data: { flags: 64 } } : { type: 5 };
+    // ownership check or chain lookup can take longer.
+    const deferred = { type: 5 };
     const done = (async () => {
       let payload;
       try {

@@ -32,12 +32,6 @@ import {
   describeBotToken,
 } from '../server/discordCommands.js';
 import {
-  prepareDiscordLink,
-  confirmDiscordLink,
-  linkedWallet,
-  LINK_CODE_TTL_MS,
-} from '../server/discordLink.js';
-import {
   BATTLE_ARENAS,
   BATTLE_WIN_XP,
   DAILY_PUZZLE_LEVEL,
@@ -3692,7 +3686,7 @@ try {
   assert.ok(helpText.includes('/battle') && helpText.includes('/gauntlet') && helpText.includes('/daily'));
   assert.ok(helpText.includes('/pal') && helpText.includes('/care') && helpText.includes('/seeds'));
   assert.ok(helpText.includes('/leaderboard') && helpText.includes('/price'));
-  assert.ok(helpText.includes('/link'), '/help shows the wallet link command');
+  assert.ok(!helpText.includes('/link'), '/help has no removed /link command');
   assert.ok(helpText.includes(`${PUBLIC}/play`), '/help links to the game');
   assert.ok(helpText.includes('Care never changes battle power'));
   assert.ok(!helpText.includes(duelOwner), '/help hides wallet addresses');
@@ -3752,154 +3746,21 @@ try {
   assert.equal(dailyReply.components.length, 1, '/daily shows battle buttons');
   assert.ok(!dailyText.includes(duelOwner), '/daily hides the wallet address');
 
-  // Wallet link: /link gives a short private code. The wallet signs one
-  // 0-ALGO request in the game. Then commands skip the wallet option.
-  const linkAck = await discord.handleInteraction(
+  // The removed /link command is refused with a short hint.
+  const noLinkAck = await discord.handleInteraction(
     signed({
       type: 2,
       application_id: TEST_DISCORD_APP_ID,
-      token: 'cmd-link',
+      token: 'cmd-link-gone',
       member: { user: { id: discordUser } },
       data: { name: 'link' },
     })
   );
-  assert.equal(linkAck.status, 200);
-  assert.equal(linkAck.body.type, 5, '/link is deferred');
-  assert.equal(linkAck.body.data?.flags, 64, '/link replies in private');
-  await linkAck.done;
-  const linkReply = discordPatches.at(-1).body;
-  const linkText = JSON.stringify(linkReply);
-  const linkCode = /Your code: \*\*([A-Z0-9]{6})\*\*/.exec(
-    linkReply.embeds?.[0]?.description || ''
-  )?.[1];
-  assert.ok(linkCode, '/link shows a short code');
-  assert.ok(linkText.includes(`${PUBLIC}/play?link=${linkCode}`), '/link opens the game with the code');
-  assert.ok(!linkText.includes(duelOwner), '/link hides wallet addresses');
-  const linkAccount = algosdk.generateAccount();
-  const linkAddress = linkAccount.addr.toString();
-  stubHoldings.set(linkAddress, [
-    { assetId: 920006, amount: 1n },
-    { assetId: 920008, amount: 1n },
-  ]);
-  const linkPrep = await prepareDiscordLink({
-    store: duelStore,
-    algod: stubAlgod,
-    code: linkCode.toLowerCase(),
-    address: linkAddress,
-    now: () => duelNow,
-  });
-  assert.equal(linkPrep.txns.length, 1, 'the game prepares one wallet request to sign');
-  const wrongLinkAccount = algosdk.generateAccount();
-  await assert.rejects(
-    () =>
-      confirmDiscordLink({
-        store: duelStore,
-        attemptId: linkPrep.attemptId,
-        address: wrongLinkAccount.addr.toString(),
-        signedTxn: signFor(wrongLinkAccount, linkPrep.txns)[0],
-        now: () => duelNow,
-      }),
-    (err) => err.code === 'SENDER_MISMATCH',
-    'a different wallet cannot finish the link'
-  );
-  await assert.rejects(
-    () =>
-      confirmDiscordLink({
-        store: duelStore,
-        attemptId: linkPrep.attemptId,
-        address: linkAddress,
-        signedTxn: 'not-a-txn',
-        now: () => duelNow,
-      }),
-    (err) => err.code === 'BAD_SIGNATURE',
-    'a bad signature cannot finish the link'
-  );
-  const linkDone = await confirmDiscordLink({
-    store: duelStore,
-    attemptId: linkPrep.attemptId,
-    address: linkAddress,
-    signedTxn: signFor(linkAccount, linkPrep.txns)[0],
-    now: () => duelNow,
-  });
-  assert.equal(linkDone.linked, true, 'the signed request links the wallet');
-  assert.equal(linkedWallet(duelStore, discordUser), linkAddress, 'the Discord user is linked to the wallet');
-  assert.equal(duelStore.state.discord.linkCodes?.[linkCode], undefined, 'a used code stops working');
-  const autoLinked = await discord.handleInteraction(
-    signed({
-      type: 4,
-      application_id: TEST_DISCORD_APP_ID,
-      token: 'interaction-auto-link',
-      member: { user: { id: discordUser } },
-      data: { name: 'battle', options: [{ name: 'card', type: 3, value: '', focused: true }] },
-    })
-  );
-  assert.deepEqual(
-    autoLinked.body.data.choices.map((choice) => choice.value),
-    ['6', '8'],
-    'autocomplete uses the linked wallet when the wallet option is skipped'
-  );
+  assert.equal(noLinkAck.status, 200);
   assert.ok(
-    !JSON.stringify(autoLinked.body).includes(linkAddress),
-    'linked autocomplete hides the wallet address'
+    JSON.stringify(noLinkAck.body).includes('Use /help to see the Toke Pals commands'),
+    '/link is no longer a command'
   );
-  const linkedPal = await runDiscordCommand('pal', [{ name: 'card', type: 3, value: '6' }]);
-  const linkedPalText = JSON.stringify(linkedPal);
-  assert.ok(linkedPalText.includes('Shroomie'), '/pal works with the linked wallet');
-  assert.ok(!linkedPalText.includes(linkAddress), '/pal hides the linked wallet address');
-  const linkedSeeds = await runDiscordCommand('seeds');
-  assert.ok(JSON.stringify(linkedSeeds).includes('Seed balance: 25'), '/seeds uses the linked wallet');
-  const linkedNoCard = await runDiscordCommand('pal');
-  assert.ok(
-    JSON.stringify(linkedNoCard).includes('Pick a card from the list or type its number'),
-    '/pal asks for a card when the card option is skipped'
-  );
-  duelNow += 1;
-  duelStore.state.progress['8'] = {
-    xp: 0,
-    wins: 0,
-    losses: 0,
-    battleCooldownUntil: 0,
-  };
-  await duelStore.save();
-  const linkedBattle = await runDiscordCommand('battle', [{ name: 'card', type: 3, value: '8' }]);
-  const linkedBattleText = JSON.stringify(linkedBattle);
-  assert.equal(
-    linkedBattle.components.length,
-    1,
-    `/battle uses the linked wallet with only the card option: ${linkedBattleText}`
-  );
-  assert.ok(!linkedBattleText.includes(linkAddress), '/battle hides the linked wallet address');
-  // An expired link code cannot start a link.
-  const expiredCode = await discord.handleInteraction(
-    signed({
-      type: 2,
-      application_id: TEST_DISCORD_APP_ID,
-      token: 'cmd-link-expired',
-      member: { user: { id: '777000111222333444' } },
-      data: { name: 'link' },
-    })
-  );
-  await expiredCode.done;
-  const expiredReply = discordPatches.at(-1).body.embeds?.[0]?.description || '';
-  const staleCode = /Your code: \*\*([A-Z0-9]{6})\*\*/.exec(expiredReply)?.[1];
-  await assert.rejects(
-    () =>
-      prepareDiscordLink({
-        store: duelStore,
-        algod: stubAlgod,
-        code: staleCode,
-        address: linkAddress,
-        now: () => duelNow + LINK_CODE_TTL_MS + 1,
-      }),
-    (err) => err.code === 'LINK_CODE_BAD',
-    'an expired code cannot start a link'
-  );
-  const badLinkPrep = await call('POST', '/api/discord/link/prepare', {
-    code: 'ZZZZZZ',
-    address: buyer,
-  });
-  assert.equal(badLinkPrep.status, 404, 'the link API refuses an unknown code');
-  assert.equal(badLinkPrep.json.error.code, 'LINK_CODE_BAD');
 
   // Command registration reads the list, then creates each missing command.
   const regCalls = [];
@@ -3948,14 +3809,14 @@ try {
   assert.equal(registered.length, DISCORD_COMMANDS.length, 'the bulk overwrite carries every command');
   assert.deepEqual(
     registered.map((command) => command.name),
-    ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'link', 'help']
+    ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'help']
   );
   assert.equal(registered[0].name, BATTLE_COMMAND.name);
   assert.deepEqual(registered[0].options.map((opt) => opt.name), ['wallet', 'card']);
   assert.equal(
     registered[0].options.find((opt) => opt.name === 'wallet').required,
-    false,
-    'the wallet option is optional after /link'
+    true,
+    'the wallet option is required again'
   );
   // Discord rule: required options must come before optional ones. A required
   // card after the optional wallet made Discord refuse the whole command list.
@@ -3972,8 +3833,10 @@ try {
       }
     }
   }
-  const linkCommand = registered.find((command) => command.name === 'link');
-  assert.equal((linkCommand.options || []).length, 0, '/link takes no options');
+  assert.ok(
+    !registered.some((command) => command.name === 'link'),
+    'the removed /link command is not sent'
+  );
   const cardOption = registered[0].options.find((opt) => opt.name === 'card');
   assert.equal(cardOption.type, 3, 'the card option is text for autocomplete');
   assert.equal(cardOption.autocomplete, true, 'the card option asks Discord for choices');
@@ -4013,22 +3876,55 @@ try {
     'an unchanged command list is not sent again'
   );
 
-  // An older list is replaced by one bulk overwrite PUT: /link is added and
-  // the changed /battle options are edited in the same request.
-  const oldBattle = {
-    ...BATTLE_COMMAND,
-    id: 'id-battle',
-    options: BATTLE_COMMAND.options.map((option) => ({
-      ...option,
-      required: true,
-      autocomplete: false,
-    })),
-  };
-  const oldList = [
-    oldBattle,
-    ...DISCORD_COMMANDS.filter((command) => command.name !== 'battle' && command.name !== 'link').map(
-      (command) => ({ ...command, id: `id-${command.name}` })
+  // Discord may still store older option shapes (for example a number card
+  // option or an option without autocomplete). The server accepts both, so an
+  // old option shape does not rewrite the whole list.
+  const legacyList = DISCORD_COMMANDS.map((command) => ({
+    id: `id-${command.name}`,
+    ...command,
+    options: (command.options || []).map((option) =>
+      option.name === 'card'
+        ? {
+            type: 4,
+            name: 'card',
+            description: 'Your Toke Pal number (1 to 420).',
+            required: true,
+          }
+        : { ...option, description: 'The Algorand wallet that holds this card.' }
     ),
+  }));
+  const legacyCalls = [];
+  const legacyLedger = {
+    state: { discord: {} },
+    withLock: async (task) => task(),
+    save: async () => {},
+  };
+  const legacyRegistrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    store: legacyLedger,
+    fetchImpl: async (url, options = {}) => {
+      legacyCalls.push(options.method);
+      return { ok: true, status: 200, json: async () => legacyList, text: async () => '[]' };
+    },
+    log: quietLog,
+  });
+  assert.equal(await legacyRegistrar.registerCommands(), true);
+  assert.deepEqual(
+    legacyCalls,
+    ['GET'],
+    'older option shapes with the same command names are accepted without a write'
+  );
+  assert.ok(legacyLedger.state.discord.commands?.signature, 'the accepted list is saved');
+
+  // An older list with a missing command is replaced by one bulk overwrite PUT.
+  const oldList = [
+    ...DISCORD_COMMANDS.filter((command) => command.name !== 'help').map((command) => ({
+      ...command,
+      id: `id-${command.name}`,
+    })),
   ];
   const fixCalls = [];
   const fixRegistrar = createDiscordCommands({
@@ -4055,10 +3951,12 @@ try {
   const fixed = JSON.parse(fixCalls[1].body);
   assert.deepEqual(
     fixed.find((command) => command.name === 'battle').options.map((option) => option.required),
-    [false, false],
-    'the edited command gets the new optional options'
+    [true, true],
+    'the wallet and card options are required again'
   );
-  assert.ok(fixed.some((command) => command.name === 'link'), 'the missing /link command is added');
+  assert.equal(fixed.length, 9, 'the full list has nine commands');
+  assert.equal(fixed.find((command) => command.name === 'help')?.name, 'help', 'the missing /help command is added');
+  assert.ok(!fixed.some((command) => command.name === 'link'), 'the removed /link command is not sent');
 
   // With DISCORD_GUILD_ID, the same single write goes to the guild route so
   // commands show at once in that server.

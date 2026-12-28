@@ -24,7 +24,6 @@ import { createSeedKeeper } from './seeds.js';
 import { createStore, createUpstashRemote } from './store.js';
 import { createDiscordNotifier, runDiscordSchedule, DISCORD_SCHEDULE_MS } from './discord.js';
 import { createDiscordCommands, cleanBotToken, describeBotToken } from './discordCommands.js';
-import { prepareDiscordLink, confirmDiscordLink } from './discordLink.js';
 
 // A buyer pays the price, locks 0.1 ALGO as the NFT min balance, and pays
 // 0.002 ALGO in network fees for the payment and the opt-in.
@@ -698,26 +697,6 @@ export function createApp({
         error: holdingsError,
       },
     });
-  });
-
-  // ----- Discord wallet link: code from /link, signed once by the wallet -----
-  app.post('/api/discord/link/prepare', async (req, res) => {
-    res.set('Cache-Control', 'no-store');
-    const body = req.body || {};
-    res.json(await prepareDiscordLink({ store, algod, code: body.code, address: body.address }));
-  });
-
-  app.post('/api/discord/link/confirm', async (req, res) => {
-    res.set('Cache-Control', 'no-store');
-    const body = req.body || {};
-    res.json(
-      await confirmDiscordLink({
-        store,
-        attemptId: body.attemptId,
-        address: body.address,
-        signedTxn: body.signedTxn,
-      })
-    );
   });
 
   // ----- Discord /battle slash command and buttons -----
