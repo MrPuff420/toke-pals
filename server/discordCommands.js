@@ -592,11 +592,7 @@ export function createDiscordCommands({
   fetchImpl = fetch,
   log = console,
   now = () => Date.now(),
-  sleep = (ms) =>
-    new Promise((resolve) => {
-      const timer = setTimeout(resolve, ms);
-      if (typeof timer.unref === 'function') timer.unref();
-    }),
+  setTimer = setTimeout,
 } = {}) {
   const key = String(publicKey || '').trim();
   const appId = String(applicationId || '').trim();
@@ -670,12 +666,37 @@ export function createDiscordCommands({
     }
   }
 
-  // Discord limits command writes. A full overwrite (PUT) of the global list
+  // Discord limits command routes. A full overwrite (PUT) of the global list
   // is the most limited, so the server reads the list first and only creates
-  // the missing commands or edits the ones that changed. A 429 says when to
-  // try again.
-  const MAX_REGISTER_TRIES = 5;
+  // the missing commands or edits the ones that changed. When Discord answers
+  // 429, its wait time is saved in the ledger, so a later wake does not ask
+  // too early, and a timer retries when the wait ends.
   const MAX_REGISTER_WAIT_MS = 15 * 60 * 1000;
+  let retryTimer = null;
+
+  /** Read a response body as JSON when it is JSON, or short text. */
+  async function readBody(response) {
+    try {
+      const text = await response.text();
+      if (!text) return null;
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { message: text.slice(0, 200) };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  /** Wait time Discord asked for, in milliseconds. */
+  function retryWaitMs(response, body) {
+    const headerSec = Number(response?.headers?.get?.('retry-after'));
+    const resetSec = Number(response?.headers?.get?.('x-ratelimit-reset-after'));
+    const bodySec = Number(body?.retry_after);
+    const seconds = bodySec > 0 ? bodySec : headerSec > 0 ? headerSec : resetSec > 0 ? resetSec : 60;
+    return Math.min(Math.max(seconds * 1000, 1000), MAX_REGISTER_WAIT_MS);
+  }
 
   /** Keep only the fields we send, so a stored command can be compared. */
   function commandShape(command) {
@@ -721,52 +742,82 @@ export function createDiscordCommands({
     );
   }
 
-  /** Create or edit one command. Wait and try again when rate limited. */
-  async function writeCommand(url, method, body) {
-    for (let attempt = 1; attempt <= MAX_REGISTER_TRIES; attempt += 1) {
-      try {
-        const response = await request(url, {
-          method,
-          headers: {
-            // Discord bot auth uses the "Bot " scheme, not "Bearer".
-            Authorization: `Bot ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-        });
-        if (response?.ok) return true;
-        let payload = null;
-        try {
-          payload = await response.json();
-        } catch {
-          payload = null;
+  /** Save the time when Discord allows the next command call. */
+  async function saveRetryAt(time) {
+    if (!store || typeof store.withLock !== 'function') return;
+    try {
+      await store.withLock(async () => {
+        if (!store.state.discord || typeof store.state.discord !== 'object') {
+          store.state.discord = { posted: {} };
         }
-        if (response?.status === 429 && attempt < MAX_REGISTER_TRIES) {
-          const headerSec = Number(response?.headers?.get?.('retry-after'));
-          const bodySec = Number(payload?.retry_after);
-          const seconds = bodySec > 0 ? bodySec : headerSec > 0 ? headerSec : 60;
-          const waitMs = Math.min(Math.max(seconds * 1000, 1000), MAX_REGISTER_WAIT_MS);
-          if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
-            log.warn?.(
-              `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitMs / 1000)} seconds.`
-            );
-          }
-          await sleep(waitMs);
-          continue;
-        }
-        await logFailure(response?.status, payload);
-        return false;
-      } catch (err) {
-        if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
-          log.warn?.(
-            '[discord] command registration failed:',
-            err?.name === 'AbortError' ? 'timeout' : 'network error'
-          );
-        }
-        return false;
-      }
+        store.state.discord.registerRetryAt = time;
+        await store.save();
+      });
+    } catch {
+      /* the timer still retries in this process */
     }
+  }
+
+  async function readRetryAt() {
+    if (!store || typeof store.withLock !== 'function') return 0;
+    try {
+      return await store.withLock(() => Number(store.state?.discord?.registerRetryAt) || 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  function scheduleRetry(waitMs) {
+    if (typeof setTimer !== 'function') return;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimer(() => {
+      retryTimer = null;
+      registerCommands().catch(() => {});
+    }, waitMs);
+    if (typeof retryTimer?.unref === 'function') retryTimer.unref();
+  }
+
+  /** Log the wait, save it, and try again when it ends. */
+  async function holdOff(response, body) {
+    const waitMs = retryWaitMs(response, body);
+    if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
+      log.warn?.(
+        `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitMs / 1000)} seconds.`
+      );
+    }
+    await saveRetryAt(now() + waitMs);
+    scheduleRetry(waitMs);
     return false;
+  }
+
+  /** Create or edit one command once. A 429 is handled by holdOff. */
+  async function writeCommand(url, method, body) {
+    try {
+      const response = await request(url, {
+        method,
+        headers: {
+          // Discord bot auth uses the "Bot " scheme, not "Bearer".
+          Authorization: `Bot ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (response?.ok) return { ok: true };
+      const payload = await readBody(response);
+      if (response?.status === 429) {
+        return { ok: false, rateLimited: true, response, body: payload };
+      }
+      await logFailure(response?.status, payload);
+      return { ok: false };
+    } catch (err) {
+      if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
+        log.warn?.(
+          '[discord] command registration failed:',
+          err?.name === 'AbortError' ? 'timeout' : 'network error'
+        );
+      }
+      return { ok: false };
+    }
   }
 
   /** Add missing slash commands and edit changed ones. Needs the bot token. */
@@ -774,6 +825,17 @@ export function createDiscordCommands({
     if (!canRegister) return false;
     const url = `${DISCORD_API}/applications/${appId}${guild ? `/guilds/${guild}` : ''}/commands`;
     const quiet = process.env.SUPPRESS_ERROR_LOGS === '1';
+    const waitLeft = (await readRetryAt()) - now();
+    if (waitLeft > 0) {
+      const waitMs = Math.min(waitLeft, MAX_REGISTER_WAIT_MS);
+      if (!quiet) {
+        log.warn?.(
+          `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitMs / 1000)} seconds.`
+        );
+      }
+      scheduleRetry(waitMs);
+      return false;
+    }
     let existing;
     try {
       const response = await request(url, {
@@ -781,12 +843,8 @@ export function createDiscordCommands({
         headers: { Authorization: `Bot ${token}` },
       });
       if (!response?.ok) {
-        let body = null;
-        try {
-          body = await response.json();
-        } catch {
-          body = null;
-        }
+        const body = await readBody(response);
+        if (response?.status === 429) return holdOff(response, body);
         await logFailure(response?.status, body);
         return false;
       }
@@ -817,8 +875,9 @@ export function createDiscordCommands({
       const found = known.get(command.name);
       const id = String(found?.id || '').trim();
       const target = id ? `${url}/${id}` : url;
-      const ok = await writeCommand(target, id ? 'PATCH' : 'POST', command);
-      if (!ok) return false;
+      const result = await writeCommand(target, id ? 'PATCH' : 'POST', command);
+      if (result.rateLimited) return holdOff(result.response, result.body);
+      if (!result.ok) return false;
     }
     if (!quiet) log.log?.('[discord] commands registered');
     return true;

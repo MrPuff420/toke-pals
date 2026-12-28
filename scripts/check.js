@@ -4067,38 +4067,65 @@ try {
   assert.equal(JSON.parse(fixCalls[2].body).name, 'link', 'the missing /link command is created');
   assert.ok(fixCalls.every((call) => call.method !== 'PUT'), 'the full list is never overwritten');
 
-  // A 429 waits for retry_after and tries the same command write again.
+  // A 429 saves the wait from retry_after in the ledger and retries after it.
   const rateCalls = [];
-  let rateWaited = 0;
+  const rateTimers = [];
+  let rateNow = 1_000_000;
+  let ratePosts = 0;
+  const rateLedger = {
+    state: { discord: {} },
+    withLock: async (task) => task(),
+    save: async () => {},
+  };
   const rateRegistrar = createDiscordCommands({
     publicKey: TEST_DISCORD_PUBLIC_HEX,
     applicationId: TEST_DISCORD_APP_ID,
     botToken: 'test-bot-token',
     guildId: '',
+    store: rateLedger,
+    now: () => rateNow,
+    setTimer: (fn, ms) => {
+      rateTimers.push(ms);
+      return { unref() {} };
+    },
     fetchImpl: async (url, options = {}) => {
       rateCalls.push(options.method);
       if (options.method === 'GET') {
         return { ok: true, status: 200, json: async () => oldList, text: async () => '[]' };
       }
-      if (options.method === 'POST' && rateCalls.filter((m) => m === 'POST').length === 1) {
-        return {
-          ok: false,
-          status: 429,
-          headers: { get: () => null },
-          json: async () => ({ message: 'You are being rate limited.', retry_after: 2 }),
-          text: async () => '{}',
-        };
+      if (options.method === 'POST') {
+        ratePosts += 1;
+        if (ratePosts === 1) {
+          const limited = { message: 'You are being rate limited.', retry_after: 2 };
+          return {
+            ok: false,
+            status: 429,
+            headers: { get: () => null },
+            json: async () => limited,
+            text: async () => JSON.stringify(limited),
+          };
+        }
       }
       return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
     },
-    sleep: async (ms) => {
-      rateWaited += ms;
-    },
     log: quietLog,
   });
-  assert.equal(await rateRegistrar.registerCommands(), true, 'a 429 is retried');
-  assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST', 'POST']);
-  assert.equal(rateWaited, 2000, 'the retry waits for retry_after');
+  assert.equal(await rateRegistrar.registerCommands(), false, 'a 429 stops the writes for now');
+  assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST']);
+  assert.deepEqual(rateTimers, [2000], 'the retry waits for retry_after');
+  assert.equal(
+    rateLedger.state.discord.registerRetryAt,
+    rateNow + 2000,
+    'the wait time is saved in the ledger'
+  );
+  // A wake during the wait sends nothing to Discord.
+  assert.equal(await rateRegistrar.registerCommands(), false);
+  assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST'], 'a wake during the wait sends no request');
+  assert.deepEqual(rateTimers, [2000, 2000], 'the wait keeps its remaining time');
+  // After the wait, the same command write is tried again.
+  rateNow += 2001;
+  assert.equal(await rateRegistrar.registerCommands(), true, 'the write succeeds after the wait');
+  assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST', 'GET', 'PATCH', 'POST']);
 
   // HTTP endpoint: PING passes Discord signature checks, bad signatures fail.
   const httpSigned = (payload, key = discordKeys.privateKey) => {
