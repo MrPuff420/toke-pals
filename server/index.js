@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
@@ -776,8 +777,8 @@ export function createApp({
   return app;
 }
 
-export async function buildRuntime({ env = process.env, stateFile } = {}) {
-  const config = loadConfig(env);
+export async function buildRuntime({ env = process.env, stateFile, config: presetConfig } = {}) {
+  const config = presetConfig || loadConfig(env);
   if (stateFile) config.dataFile = stateFile;
   const collection = new Collection();
   const algod = createAlgod(config.network);
@@ -859,23 +860,52 @@ function loadDotEnvIfPresent() {
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   loadDotEnvIfPresent();
-  const runtime = await buildRuntime();
-  const { config, app, store, minter, treasury, collection, battles, notifier, discordCommands } =
-    runtime;
-  app.listen(config.port, '0.0.0.0', () => {
-    console.log(`Toke Pals minter running at http://localhost:${config.port}`);
-    console.log(`Network: ${config.network.label} (${config.network.algodServer})`);
-    const sale = minter.saleInfo();
-    console.log(
-      `Treasury: ${treasury ? treasury.address : 'not set'} | Price: ${sale.priceMicroAlgos / 1e6} ALGO | Minted: ${sale.mintedCount}/${collection.total}`
-    );
-    console.log(
-      `Seeds: 1 seed = 1 token | Min withdrawal: ${config.seedClaimThreshold} seeds | Rate: ${config.seedRatePerMinute}/min (burst ${config.seedRateBurst}) | ASA #${config.seedAssetId}`
-    );
-    console.log(
-      `Ledger: ${store.remote ? 'online (Upstash)' : config.dataFile}`
-    );
+  // Open the port before anything that waits on the network. Render fails a
+  // deploy with "Port scan timeout" when no port opens in its scan window,
+  // and the online ledger load can take a few seconds. Early requests wait
+  // here until the app is ready, then they go to the app.
+  const bootConfig = loadConfig();
+  let app = null;
+  let bootError = null;
+  const early = [];
+  const server = http.createServer((req, res) => {
+    if (app) {
+      app(req, res);
+      return;
+    }
+    if (bootError) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('The server could not start. Check the server logs.');
+      return;
+    }
+    early.push([req, res]);
   });
+  server.listen(bootConfig.port, '0.0.0.0');
+  let config, store, minter, treasury, collection, battles, notifier, discordCommands;
+  try {
+    const runtime = await buildRuntime({ config: bootConfig });
+    ({ config, store, minter, treasury, collection, battles, notifier, discordCommands } = runtime);
+    app = runtime.app;
+    for (const [req, res] of early.splice(0)) app(req, res);
+  } catch (err) {
+    bootError = err;
+    console.error('[startup] failed:', err?.message || err);
+    for (const [, res] of early.splice(0)) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('The server could not start. Check the server logs.');
+    }
+    process.exit(1);
+  }
+  console.log(`Toke Pals minter running at http://localhost:${config.port}`);
+  console.log(`Network: ${config.network.label} (${config.network.algodServer})`);
+  const sale = minter.saleInfo();
+  console.log(
+    `Treasury: ${treasury ? treasury.address : 'not set'} | Price: ${sale.priceMicroAlgos / 1e6} ALGO | Minted: ${sale.mintedCount}/${collection.total}`
+  );
+  console.log(
+    `Seeds: 1 seed = 1 token | Min withdrawal: ${config.seedClaimThreshold} seeds | Rate: ${config.seedRatePerMinute}/min (burst ${config.seedRateBurst}) | ASA #${config.seedAssetId}`
+  );
+  console.log(`Ledger: ${store.remote ? 'online (Upstash)' : config.dataFile}`);
   // Finish any Royal week that locked while the server was asleep.
   battles.finalizeRoyal().catch((err) => {
     if (process.env.SUPPRESS_ERROR_LOGS !== '1') {

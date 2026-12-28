@@ -65,13 +65,31 @@ export function createUpstashRemote({ url, token, key = 'toke-pals:ledger', fetc
   if (!base || !auth) throw new Error('The online ledger needs both a REST URL and a token.');
   if (!/^https?:\/\//.test(base)) throw new Error('The online ledger REST URL must start with https://.');
 
+  // Never let a slow online ledger hang the whole server. After 10 seconds
+  // without an answer the request stops and the caller gets an error.
+  const REMOTE_TIMEOUT_MS = 10_000;
   async function command(args) {
-    const response = await fetchImpl(base, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${auth}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(args),
-    });
-    const text = await response.text();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REMOTE_TIMEOUT_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    let response;
+    let text;
+    try {
+      response = await fetchImpl(base, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${auth}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+        signal: controller.signal,
+      });
+      text = await response.text();
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw new Error('The online ledger did not answer in time.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
     let json = null;
     try {
       json = JSON.parse(text);
