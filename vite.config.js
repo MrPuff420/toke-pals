@@ -9,5 +9,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // The main bundle holds the Algorand SDK and Pera Wallet connect, about
+    // 934 kB (261 kB gzip). That size is expected, so raise the warning limit.
+    chunkSizeWarningLimit: 1200,
   },
 });
