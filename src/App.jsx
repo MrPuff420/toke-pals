@@ -1981,6 +1981,72 @@ function Footer({ config }) {
   );
 }
 
+function DiscordLinkPanel({ address, connecting, state, onConnect, onChange, onLink }) {
+  const busy = state.step !== 'idle';
+  const stepText = {
+    preparing: 'Making a safe link request…',
+    signing: 'Check your wallet and sign the request.',
+    confirming: 'Checking the signature…',
+  }[state.step];
+  return (
+    <section className="discord-link" aria-labelledby="discord-link-title">
+      <div className="discord-link-head">
+        <span className="kicker">Discord</span>
+        <h2 id="discord-link-title">Link your wallet to Discord.</h2>
+        <p className="section-lead">
+          Run <code>/link</code> in Discord to get a short code. Enter the code here and sign once with your
+          wallet. Then the Discord commands use this wallet and skip the wallet option.
+        </p>
+      </div>
+      {address ? (
+        <form
+          className="discord-link-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onLink();
+          }}
+        >
+          <label className="discord-link-field">
+            <span>Link code</span>
+            <input
+              type="text"
+              value={state.code}
+              onChange={(event) => onChange(event.target.value)}
+              placeholder="ABC234"
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck="false"
+              maxLength={6}
+              disabled={busy}
+            />
+          </label>
+          <button type="submit" className="btn btn-lime" disabled={busy || !state.code.trim()}>
+            {busy ? 'Linking…' : 'Link wallet'}
+          </button>
+        </form>
+      ) : (
+        <div className="discord-link-empty">
+          <p>Connect your Algorand wallet to link it.</p>
+          <button type="button" className="btn btn-lime" onClick={onConnect} disabled={connecting}>
+            {connecting ? 'Connecting…' : 'Connect wallet'}
+          </button>
+        </div>
+      )}
+      {stepText && <p className="discord-link-step">{stepText}</p>}
+      {state.error && (
+        <p className="discord-link-error" role="alert">
+          {state.error}
+        </p>
+      )}
+      {state.done && !state.error && (
+        <p className="discord-link-done" role="status">
+          Wallet linked. Discord commands now use this wallet.
+        </p>
+      )}
+    </section>
+  );
+}
+
 export default function App() {
   const [config, setConfig] = useState(null);
   const [collection, setCollection] = useState(null);
@@ -2003,6 +2069,7 @@ export default function App() {
   const [seedPending, setSeedPending] = useState(readSeedPending);
   const [seedProfile, setSeedProfile] = useState({ address: null, loading: false, data: null, error: null });
   const [claim, setClaim] = useState({ step: 'idle', error: null });
+  const [discordLink, setDiscordLink] = useState({ code: '', step: 'idle', error: null, done: false });
   const [playRequest, setPlayRequest] = useState(null);
   const [tab, setTab] = useState(() => routeFromHash().tab);
   const [subTabs, setSubTabs] = useState(initialSubTabs);
@@ -2073,6 +2140,21 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // /link in Discord opens the game with the code in the address: /play?link=ABC234.
+  useEffect(() => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get('link');
+      if (!fromUrl) return;
+      const code = String(fromUrl)
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 6);
+      if (code) setDiscordLink((prev) => ({ ...prev, code }));
+    } catch {
+      /* ignore a bad URL */
+    }
   }, []);
 
   const loadBalance = useCallback(async () => {
@@ -2600,6 +2682,62 @@ export default function App() {
     setLastMinted(null);
     showToast('info', 'Wallet disconnected.');
   }, [disconnect, showToast]);
+
+  const handleDiscordLinkChange = useCallback((value) => {
+    const code = String(value || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 6);
+    setDiscordLink((prev) => ({ ...prev, code, error: null }));
+  }, []);
+
+  const handleDiscordLink = useCallback(async () => {
+    if (discordLink.step !== 'idle') return;
+    if (!address) {
+      await handleConnect().catch(() => {});
+      return;
+    }
+    const code = String(discordLink.code || '').trim();
+    if (!code) {
+      setDiscordLink((prev) => ({
+        ...prev,
+        error: 'Enter the code from /link in Discord.',
+        done: false,
+      }));
+      return;
+    }
+    setDiscordLink((prev) => ({ ...prev, step: 'preparing', error: null, done: false }));
+    try {
+      const prepared = await api('/api/discord/link/prepare', {
+        method: 'POST',
+        body: JSON.stringify({ code, address }),
+      });
+      setDiscordLink((prev) => ({ ...prev, step: 'signing', error: null }));
+      let signedTxn;
+      try {
+        const signedTxns = await signGroup(prepared, address, 'Link your wallet to Discord');
+        signedTxn = signedTxns?.[0];
+      } catch (signErr) {
+        if (isCancellation(signErr)) {
+          setDiscordLink((prev) => ({ ...prev, step: 'idle', error: null }));
+          showToast('info', 'Wallet link cancelled. Nothing was sent.');
+          return;
+        }
+        throw new Error(errorText(signErr));
+      }
+      setDiscordLink((prev) => ({ ...prev, step: 'confirming', error: null }));
+      await api('/api/discord/link/confirm', {
+        method: 'POST',
+        body: JSON.stringify({ attemptId: prepared.attemptId, address, signedTxn }),
+      });
+      setDiscordLink({ code: '', step: 'idle', error: null, done: true });
+      showToast('success', 'Wallet linked to Discord. Discord commands now use this wallet.');
+    } catch (err) {
+      const message = err.message || 'The wallet link did not finish. Please try again.';
+      setDiscordLink((prev) => ({ ...prev, step: 'idle', error: message }));
+      showToast('error', message);
+    }
+  }, [address, discordLink.code, discordLink.step, handleConnect, showToast, signGroup]);
 
   const handleMint = useCallback(async () => {
     if (mintBusyRef.current) return;
@@ -3227,6 +3365,14 @@ export default function App() {
                     </span>
                   </button>
                 </div>
+                <DiscordLinkPanel
+                  address={address}
+                  connecting={connecting}
+                  state={discordLink}
+                  onConnect={handleConnect}
+                  onChange={handleDiscordLinkChange}
+                  onLink={handleDiscordLink}
+                />
                 {ownedIds.length === 0 && (
                   <p className="play-select-note">
                     You need a card to play.{' '}

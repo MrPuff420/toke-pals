@@ -31,6 +31,12 @@ import {
   describeBotToken,
 } from '../server/discordCommands.js';
 import {
+  prepareDiscordLink,
+  confirmDiscordLink,
+  linkedWallet,
+  LINK_CODE_TTL_MS,
+} from '../server/discordLink.js';
+import {
   BATTLE_ARENAS,
   BATTLE_WIN_XP,
   DAILY_PUZZLE_LEVEL,
@@ -3421,6 +3427,7 @@ try {
     battles: duel,
     seeds: stubSeeds,
     minter: stubMinter,
+    store: duelStore,
     gameBaseUrl: PUBLIC,
     fetchImpl: discordFetch,
     log: quietLog,
@@ -3684,6 +3691,7 @@ try {
   assert.ok(helpText.includes('/battle') && helpText.includes('/gauntlet') && helpText.includes('/daily'));
   assert.ok(helpText.includes('/pal') && helpText.includes('/care') && helpText.includes('/seeds'));
   assert.ok(helpText.includes('/leaderboard') && helpText.includes('/price'));
+  assert.ok(helpText.includes('/link'), '/help shows the wallet link command');
   assert.ok(helpText.includes(`${PUBLIC}/play`), '/help links to the game');
   assert.ok(helpText.includes('Care never changes battle power'));
   assert.ok(!helpText.includes(duelOwner), '/help hides wallet addresses');
@@ -3743,6 +3751,150 @@ try {
   assert.equal(dailyReply.components.length, 1, '/daily shows battle buttons');
   assert.ok(!dailyText.includes(duelOwner), '/daily hides the wallet address');
 
+  // Wallet link: /link gives a short private code. The wallet signs one
+  // 0-ALGO request in the game. Then commands skip the wallet option.
+  const linkAck = await discord.handleInteraction(
+    signed({
+      type: 2,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'cmd-link',
+      member: { user: { id: discordUser } },
+      data: { name: 'link' },
+    })
+  );
+  assert.equal(linkAck.status, 200);
+  assert.equal(linkAck.body.type, 5, '/link is deferred');
+  assert.equal(linkAck.body.data?.flags, 64, '/link replies in private');
+  await linkAck.done;
+  const linkReply = discordPatches.at(-1).body;
+  const linkText = JSON.stringify(linkReply);
+  const linkCode = /Your code: \*\*([A-Z0-9]{6})\*\*/.exec(
+    linkReply.embeds?.[0]?.description || ''
+  )?.[1];
+  assert.ok(linkCode, '/link shows a short code');
+  assert.ok(linkText.includes(`${PUBLIC}/play?link=${linkCode}`), '/link opens the game with the code');
+  assert.ok(!linkText.includes(duelOwner), '/link hides wallet addresses');
+  const linkAccount = algosdk.generateAccount();
+  const linkAddress = linkAccount.addr.toString();
+  stubHoldings.set(linkAddress, [
+    { assetId: 920006, amount: 1n },
+    { assetId: 920008, amount: 1n },
+  ]);
+  const linkPrep = await prepareDiscordLink({
+    store: duelStore,
+    algod: stubAlgod,
+    code: linkCode.toLowerCase(),
+    address: linkAddress,
+    now: () => duelNow,
+  });
+  assert.equal(linkPrep.txns.length, 1, 'the game prepares one wallet request to sign');
+  const wrongLinkAccount = algosdk.generateAccount();
+  await assert.rejects(
+    () =>
+      confirmDiscordLink({
+        store: duelStore,
+        attemptId: linkPrep.attemptId,
+        address: wrongLinkAccount.addr.toString(),
+        signedTxn: signFor(wrongLinkAccount, linkPrep.txns)[0],
+        now: () => duelNow,
+      }),
+    (err) => err.code === 'SENDER_MISMATCH',
+    'a different wallet cannot finish the link'
+  );
+  await assert.rejects(
+    () =>
+      confirmDiscordLink({
+        store: duelStore,
+        attemptId: linkPrep.attemptId,
+        address: linkAddress,
+        signedTxn: 'not-a-txn',
+        now: () => duelNow,
+      }),
+    (err) => err.code === 'BAD_SIGNATURE',
+    'a bad signature cannot finish the link'
+  );
+  const linkDone = await confirmDiscordLink({
+    store: duelStore,
+    attemptId: linkPrep.attemptId,
+    address: linkAddress,
+    signedTxn: signFor(linkAccount, linkPrep.txns)[0],
+    now: () => duelNow,
+  });
+  assert.equal(linkDone.linked, true, 'the signed request links the wallet');
+  assert.equal(linkedWallet(duelStore, discordUser), linkAddress, 'the Discord user is linked to the wallet');
+  assert.equal(duelStore.state.discord.linkCodes?.[linkCode], undefined, 'a used code stops working');
+  const autoLinked = await discord.handleInteraction(
+    signed({
+      type: 4,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'interaction-auto-link',
+      member: { user: { id: discordUser } },
+      data: { name: 'battle', options: [{ name: 'card', type: 3, value: '', focused: true }] },
+    })
+  );
+  assert.deepEqual(
+    autoLinked.body.data.choices.map((choice) => choice.value),
+    ['6', '8'],
+    'autocomplete uses the linked wallet when the wallet option is skipped'
+  );
+  assert.ok(
+    !JSON.stringify(autoLinked.body).includes(linkAddress),
+    'linked autocomplete hides the wallet address'
+  );
+  const linkedPal = await runDiscordCommand('pal', [{ name: 'card', type: 3, value: '6' }]);
+  const linkedPalText = JSON.stringify(linkedPal);
+  assert.ok(linkedPalText.includes('Shroomie'), '/pal works with the linked wallet');
+  assert.ok(!linkedPalText.includes(linkAddress), '/pal hides the linked wallet address');
+  const linkedSeeds = await runDiscordCommand('seeds');
+  assert.ok(JSON.stringify(linkedSeeds).includes('Seed balance: 25'), '/seeds uses the linked wallet');
+  duelNow += 1;
+  duelStore.state.progress['8'] = {
+    xp: 0,
+    wins: 0,
+    losses: 0,
+    battleCooldownUntil: 0,
+  };
+  await duelStore.save();
+  const linkedBattle = await runDiscordCommand('battle', [{ name: 'card', type: 3, value: '8' }]);
+  const linkedBattleText = JSON.stringify(linkedBattle);
+  assert.equal(
+    linkedBattle.components.length,
+    1,
+    `/battle uses the linked wallet with only the card option: ${linkedBattleText}`
+  );
+  assert.ok(!linkedBattleText.includes(linkAddress), '/battle hides the linked wallet address');
+  // An expired link code cannot start a link.
+  const expiredCode = await discord.handleInteraction(
+    signed({
+      type: 2,
+      application_id: TEST_DISCORD_APP_ID,
+      token: 'cmd-link-expired',
+      member: { user: { id: '777000111222333444' } },
+      data: { name: 'link' },
+    })
+  );
+  await expiredCode.done;
+  const expiredReply = discordPatches.at(-1).body.embeds?.[0]?.description || '';
+  const staleCode = /Your code: \*\*([A-Z0-9]{6})\*\*/.exec(expiredReply)?.[1];
+  await assert.rejects(
+    () =>
+      prepareDiscordLink({
+        store: duelStore,
+        algod: stubAlgod,
+        code: staleCode,
+        address: linkAddress,
+        now: () => duelNow + LINK_CODE_TTL_MS + 1,
+      }),
+    (err) => err.code === 'LINK_CODE_BAD',
+    'an expired code cannot start a link'
+  );
+  const badLinkPrep = await call('POST', '/api/discord/link/prepare', {
+    code: 'ZZZZZZ',
+    address: buyer,
+  });
+  assert.equal(badLinkPrep.status, 404, 'the link API refuses an unknown code');
+  assert.equal(badLinkPrep.json.error.code, 'LINK_CODE_BAD');
+
   // Command registration sends one PUT with all slash command definitions.
   const regCalls = [];
   const registrar = createDiscordCommands({
@@ -3784,10 +3936,17 @@ try {
   const registered = JSON.parse(regCalls[0].body);
   assert.deepEqual(
     registered.map((command) => command.name),
-    ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'help']
+    ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'link', 'help']
   );
   assert.equal(registered[0].name, BATTLE_COMMAND.name);
   assert.deepEqual(registered[0].options.map((opt) => opt.name), ['wallet', 'card']);
+  assert.equal(
+    registered[0].options.find((opt) => opt.name === 'wallet').required,
+    false,
+    'the wallet option is optional after /link'
+  );
+  const linkCommand = registered.find((command) => command.name === 'link');
+  assert.equal((linkCommand.options || []).length, 0, '/link takes no options');
   const cardOption = registered[0].options.find((opt) => opt.name === 'card');
   assert.equal(cardOption.type, 3, 'the card option is text for autocomplete');
   assert.equal(cardOption.autocomplete, true, 'the card option asks Discord for choices');

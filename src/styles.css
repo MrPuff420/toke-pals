@@ -2972,6 +2972,64 @@ button {
   color: var(--lav);
 }
 .play-select-note .text-btn { color: var(--yellow); text-decoration: underline; }
+/* ---------- Discord wallet link ---------- */
+.discord-link {
+  max-width: 680px;
+  margin: 18px auto 0;
+  padding: 18px 20px 20px;
+  border: 3px solid var(--ink);
+  border-radius: 20px;
+  background: var(--panel);
+  box-shadow: 6px 6px 0 var(--shadow);
+}
+.discord-link-head h2 {
+  margin: 6px 0 8px;
+  font-size: clamp(1.2rem, 2.4vw, 1.6rem);
+  line-height: 1.1;
+}
+.discord-link-head .section-lead { margin: 0; font-size: 0.9rem; }
+.discord-link-head code { font-family: var(--font-mono); color: var(--yellow); }
+.discord-link-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.discord-link-field { display: flex; flex-direction: column; gap: 6px; flex: 1 1 220px; }
+.discord-link-field span {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #cfc3ef;
+}
+.discord-link-field input {
+  padding: 11px 14px;
+  border: 3px solid var(--ink);
+  border-radius: 12px;
+  background: var(--cream);
+  color: var(--ink);
+  font-family: var(--font-pixel);
+  font-size: 1.1rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.discord-link-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.discord-link-empty p { margin: 0; font-size: 0.9rem; color: #cfc3ef; }
+.discord-link-step,
+.discord-link-error,
+.discord-link-done { margin: 12px 0 0; font-size: 0.85rem; line-height: 1.45; }
+.discord-link-step { color: var(--lav); }
+.discord-link-error { color: #ff8a9c; }
+.discord-link-done { color: var(--lime); }
 .hub .hub-subpanel > .strip { max-width: none; padding: 26px 0 10px; }
 .hub .hub-subpanel > .how { max-width: none; padding: 30px 0 16px; }
 .hub .hub-subpanel > .powers { max-width: none; padding: 30px 0 46px; }

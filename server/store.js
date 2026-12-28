@@ -16,7 +16,7 @@ const EMPTY_STATE = () => ({
   battles: {},
   battleWeekly: {},
   battleDaily: {},
-  discord: { posted: {} },
+  discord: { posted: {}, links: {}, linkCodes: {}, linkAttempts: {} },
 });
 
 function repairState(raw) {
@@ -42,6 +42,9 @@ function repairState(raw) {
   if (!state.battleDaily || typeof state.battleDaily !== 'object') state.battleDaily = {};
   if (!state.discord || typeof state.discord !== 'object') state.discord = { posted: {} };
   if (!state.discord.posted || typeof state.discord.posted !== 'object') state.discord.posted = {};
+  if (!state.discord.links || typeof state.discord.links !== 'object') state.discord.links = {};
+  if (!state.discord.linkCodes || typeof state.discord.linkCodes !== 'object') state.discord.linkCodes = {};
+  if (!state.discord.linkAttempts || typeof state.discord.linkAttempts !== 'object') state.discord.linkAttempts = {};
   for (const key of Object.keys(state.attempts)) {
     if (state.attempts[key]?.mode === 'demo') delete state.attempts[key];
   }
