@@ -666,18 +666,19 @@ export function createDiscordCommands({
     }
   }
 
-  // The server reads the current list first and sends nothing when it already
-  // matches. When it differs, one bulk overwrite (PUT) sends the whole list in
-  // a single request. Discord's command routes have a small request limit, so
-  // single POST/PATCH calls in a row hit 429 and the list never finishes.
-  // Commands that already exist with the same name do not count as new
-  // creates toward the daily limit (200 per day, per guild).
-  // A saved wait longer than one hour is not trusted. Command writes never
-  // wait that long for a normal limit; the old unit bug saved 17 hours from
-  // a 61 second millisecond reply. Drop it and try once now. The same cap
-  // limits any wait read from a 429 reply.
+  // The server sends the whole list only when it changed. After a successful
+  // check or write it saves a signature of the list in the ledger. A later
+  // start with the same list sends nothing to Discord at all. Render's free
+  // plan wakes often, and a command call on every wake is what burned the
+  // small Discord command-route limit.
+  // When Discord does need the list, one bulk overwrite (PUT) sends it in a
+  // single request. Commands that already exist with the same name keep their
+  // id and do not count as new creates toward the daily limit (200 per day).
+  // A 429 only waits in this process, for at most one hour. No saved wait
+  // crosses a restart, so an old value cannot block a deploy.
   const TRUSTED_WAIT_MS = 60 * 60 * 1000;
   let retryTimer = null;
+  let retryAt = 0;
 
   /** Read a response body as JSON when it is JSON, or short text. */
   async function readBody(response) {
@@ -783,28 +784,45 @@ export function createDiscordCommands({
     );
   }
 
-  /** Save the time when Discord allows the next command call. */
-  async function saveRetryAt(time) {
+  /** Fixed signature of the command list, to skip Discord when it is unchanged. */
+  function commandSignature() {
+    return crypto
+      .createHash('sha256')
+      .update(JSON.stringify(DISCORD_COMMANDS.map(commandShape)))
+      .digest('hex');
+  }
+
+  function commandScope() {
+    return `${appId}:${guild ? `guild:${guild}` : 'global'}`;
+  }
+
+  /** Save which command list was last confirmed on Discord. */
+  async function saveSynced(signature, scope) {
     if (!store || typeof store.withLock !== 'function') return;
     try {
       await store.withLock(async () => {
         if (!store.state.discord || typeof store.state.discord !== 'object') {
           store.state.discord = { posted: {} };
         }
-        store.state.discord.registerRetryAt = time;
+        store.state.discord.commands = { signature, scope };
+        delete store.state.discord.registerRetryAt;
         await store.save();
       });
     } catch {
-      /* the timer still retries in this process */
+      /* the next start checks Discord again */
     }
   }
 
-  async function readRetryAt() {
-    if (!store || typeof store.withLock !== 'function') return 0;
+  async function readSynced() {
+    if (!store || typeof store.withLock !== 'function') return null;
     try {
-      return await store.withLock(() => Number(store.state?.discord?.registerRetryAt) || 0);
+      return await store.withLock(() => {
+        const saved = store.state?.discord?.commands;
+        if (!saved || typeof saved !== 'object') return null;
+        return { signature: String(saved.signature || ''), scope: String(saved.scope || '') };
+      });
     } catch {
-      return 0;
+      return null;
     }
   }
 
@@ -818,8 +836,8 @@ export function createDiscordCommands({
     if (typeof retryTimer?.unref === 'function') retryTimer.unref();
   }
 
-  /** Log the wait, save it, and try again when it ends. */
-  async function holdOff(call, response, body) {
+  /** Log the wait and try again in this process when it ends. */
+  function holdOff(call, response, body) {
     const wait = retryWait(response, body);
     if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
       log.warn?.(
@@ -828,7 +846,7 @@ export function createDiscordCommands({
         }. Trying again in ${Math.ceil(wait.ms / 1000)} seconds.`
       );
     }
-    await saveRetryAt(now() + wait.ms);
+    retryAt = now() + wait.ms;
     scheduleRetry(wait.ms);
     return false;
   }
@@ -868,22 +886,21 @@ export function createDiscordCommands({
     if (!canRegister) return false;
     const url = `${DISCORD_API}/applications/${appId}${guild ? `/guilds/${guild}` : ''}/commands`;
     const quiet = process.env.SUPPRESS_ERROR_LOGS === '1';
-    const waitLeft = (await readRetryAt()) - now();
-    if (waitLeft > TRUSTED_WAIT_MS) {
+    const signature = commandSignature();
+    const scope = commandScope();
+    const synced = await readSynced();
+    if (synced && synced.signature === signature && synced.scope === scope) {
+      if (!quiet) log.log?.('[discord] commands are already up to date');
+      return true;
+    }
+    const waitLeft = retryAt - now();
+    if (waitLeft > 0) {
       if (!quiet) {
         log.warn?.(
-          '[discord] dropping a saved wait longer than one hour and trying once now.'
+          `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitLeft / 1000)} seconds.`
         );
       }
-      await saveRetryAt(0);
-    } else if (waitLeft > 0) {
-      const waitMs = waitLeft;
-      if (!quiet) {
-        log.warn?.(
-          `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitMs / 1000)} seconds.`
-        );
-      }
-      scheduleRetry(waitMs);
+      scheduleRetry(waitLeft);
       return false;
     }
     let existing;
@@ -916,6 +933,8 @@ export function createDiscordCommands({
       return !found || !sameCommandSent(found, command);
     });
     if (!changed.length) {
+      await saveSynced(signature, scope);
+      retryAt = 0;
       if (!quiet) log.log?.('[discord] commands are already up to date');
       return true;
     }
@@ -924,6 +943,8 @@ export function createDiscordCommands({
     const result = await writeCommand(url, 'PUT commands', 'PUT', DISCORD_COMMANDS);
     if (result.rateLimited) return holdOff(result.call, result.response, result.body);
     if (!result.ok) return false;
+    await saveSynced(signature, scope);
+    retryAt = 0;
     if (!quiet) log.log?.('[discord] commands registered');
     return true;
   }

@@ -4143,8 +4143,8 @@ try {
   );
   assert.equal(
     rateLedger.state.discord.registerRetryAt,
-    rateNow + 2000,
-    'the wait time is saved in the ledger'
+    undefined,
+    'the wait stays in this process, so no restart can inherit it'
   );
   // A wake during the wait sends nothing to Discord.
   assert.equal(await rateRegistrar.registerCommands(), false);
@@ -4207,8 +4207,8 @@ try {
   assert.deepEqual(msTimers, [61461], 'milliseconds are read as milliseconds');
   assert.equal(
     msLedger.state.discord.registerRetryAt,
-    msNow + 61461,
-    'the saved wait is about 61 seconds, not 17 hours'
+    undefined,
+    'a millisecond wait is not saved in the ledger'
   );
   assert.ok(
     msLog.some(
@@ -4266,8 +4266,8 @@ try {
   assert.deepEqual(getTimers, [52973], 'a millisecond GET wait is read as milliseconds');
   assert.equal(
     getLedger.state.discord.registerRetryAt,
-    getNow + 52973,
-    'the saved wait is about 53 seconds, not 14 hours'
+    undefined,
+    'a GET wait is not saved in the ledger'
   );
   assert.ok(
     getLog.some(
@@ -4279,8 +4279,8 @@ try {
     `the log shows the short GET wait: ${JSON.stringify(getLog)}`
   );
 
-  // A saved wait longer than one hour (from the old unit bug) is dropped,
-  // so a deploy is not stuck waiting 17 hours.
+  // A saved wait from the old version (17 hours from the unit bug) is not
+  // read at all, so a deploy is never stuck waiting.
   const staleTimers = [];
   let staleNow = 9_000_000;
   const staleLedger = {
@@ -4309,10 +4309,73 @@ try {
       return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
     },
   });
-  assert.equal(await staleRegistrar.registerCommands(), true, 'a stale long wait does not block registration');
+  assert.equal(await staleRegistrar.registerCommands(), true, 'an old saved wait does not block registration');
   assert.deepEqual(staleCalls, ['GET', 'PUT']);
-  assert.equal(staleLedger.state.discord.registerRetryAt, 0, 'the stale wait is cleared');
+  assert.equal(staleLedger.state.discord.registerRetryAt, undefined, 'the unused wait is cleared');
+  assert.ok(staleLedger.state.discord.commands?.signature, 'the confirmed command list is saved');
   assert.deepEqual(staleTimers, []);
+
+  // Once the list is confirmed, a later start sends nothing to Discord. The
+  // free host wakes many times, and every Discord call on wake burned the
+  // command-route limit.
+  const syncCalls = [];
+  const syncLedger = {
+    state: { discord: {} },
+    withLock: async (task) => task(),
+    save: async () => {},
+  };
+  const syncFetch = async (url, options = {}) => {
+    syncCalls.push(options.method);
+    if (options.method === 'GET') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => DISCORD_COMMANDS.map((command) => ({ id: '1', ...command })),
+        text: async () => '[]',
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
+  };
+  const firstStart = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    store: syncLedger,
+    fetchImpl: syncFetch,
+    log: quietLog,
+  });
+  assert.equal(await firstStart.registerCommands(), true);
+  assert.deepEqual(syncCalls, ['GET'], 'a matching list is confirmed with one read and no write');
+  const nextStart = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    store: syncLedger,
+    fetchImpl: async (url, options = {}) => {
+      syncCalls.push(options.method);
+      return { ok: true, status: 200, json: async () => [], text: async () => '[]' };
+    },
+    log: quietLog,
+  });
+  assert.equal(await nextStart.registerCommands(), true);
+  assert.deepEqual(syncCalls, ['GET'], 'a new start with the saved signature sends nothing to Discord');
+  // A different scope still registers in that scope.
+  const guildStart = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '123456789012345678',
+    store: syncLedger,
+    fetchImpl: async (url, options = {}) => {
+      syncCalls.push(options.method);
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
+    },
+    log: quietLog,
+  });
+  assert.equal(await guildStart.registerCommands(), true);
+  assert.deepEqual(syncCalls, ['GET', 'GET', 'PUT'], 'guild scope is confirmed on its own route');
 
   // HTTP endpoint: PING passes Discord signature checks, bad signatures fail.
   const httpSigned = (payload, key = discordKeys.privateKey) => {
