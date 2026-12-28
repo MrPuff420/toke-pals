@@ -3901,7 +3901,7 @@ try {
   assert.equal(badLinkPrep.status, 404, 'the link API refuses an unknown code');
   assert.equal(badLinkPrep.json.error.code, 'LINK_CODE_BAD');
 
-  // Command registration sends one PUT with all slash command definitions.
+  // Command registration reads the list, then creates each missing command.
   const regCalls = [];
   const registrar = createDiscordCommands({
     publicKey: TEST_DISCORD_PUBLIC_HEX,
@@ -3931,16 +3931,24 @@ try {
     'Discord links open the game, not GitHub Pages'
   );
   assert.equal(await registrar.registerCommands(), true);
-  assert.equal(regCalls.length, 2);
+  assert.equal(regCalls.length, 11);
   assert.equal(regCalls[0].method, 'GET', 'the server reads the current command list first');
-  assert.equal(regCalls[1].method, 'PUT');
-  assert.equal(
-    regCalls[1].url,
-    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
+  assert.ok(
+    regCalls.slice(1).every((call) => call.method === 'POST'),
+    'missing commands are created one by one'
+  );
+  assert.ok(
+    regCalls.slice(1).every(
+      (call) => call.url === `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
+    )
+  );
+  assert.ok(
+    regCalls.every((call) => call.method !== 'PUT'),
+    'the full command list is never overwritten'
   );
   // Discord bot auth needs "Bot <token>"; "Bearer" gets a 401.
-  assert.equal(regCalls[1].headers.Authorization, 'Bot test-bot-token');
-  const registered = JSON.parse(regCalls[1].body);
+  assert.ok(regCalls.slice(1).every((call) => call.headers.Authorization === 'Bot test-bot-token'));
+  const registered = regCalls.slice(1).map((call) => JSON.parse(call.body));
   assert.deepEqual(
     registered.map((command) => command.name),
     ['battle', 'gauntlet', 'daily', 'pal', 'care', 'seeds', 'leaderboard', 'price', 'link', 'help']
@@ -3982,7 +3990,7 @@ try {
     'every card option uses the wallet card list'
   );
 
-  // A wake-up with the same command list skips the PUT and saves the limit.
+  // A wake-up with the same command list writes nothing and saves the limit.
   const sameCalls = [];
   const sameRegistrar = createDiscordCommands({
     publicKey: TEST_DISCORD_PUBLIC_HEX,
@@ -4008,7 +4016,58 @@ try {
     'an unchanged command list is not sent again'
   );
 
-  // A 429 waits for retry_after and tries the PUT again.
+  // An older list is fixed one command at a time: /link is created with POST
+  // and a command with new options is edited with PATCH by its id.
+  const oldBattle = {
+    ...BATTLE_COMMAND,
+    id: 'id-battle',
+    options: BATTLE_COMMAND.options.map((option) => ({
+      ...option,
+      required: true,
+      autocomplete: false,
+    })),
+  };
+  const oldList = [
+    oldBattle,
+    ...DISCORD_COMMANDS.filter((command) => command.name !== 'battle' && command.name !== 'link').map(
+      (command) => ({ ...command, id: `id-${command.name}` })
+    ),
+  ];
+  const fixCalls = [];
+  const fixRegistrar = createDiscordCommands({
+    publicKey: TEST_DISCORD_PUBLIC_HEX,
+    applicationId: TEST_DISCORD_APP_ID,
+    botToken: 'test-bot-token',
+    guildId: '',
+    fetchImpl: async (url, options = {}) => {
+      fixCalls.push({ url: String(url), method: options.method, body: options.body });
+      if (options.method === 'GET') {
+        return { ok: true, status: 200, json: async () => oldList, text: async () => '[]' };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
+    },
+    log: quietLog,
+  });
+  assert.equal(await fixRegistrar.registerCommands(), true);
+  assert.deepEqual(fixCalls.map((call) => call.method), ['GET', 'PATCH', 'POST']);
+  assert.equal(
+    fixCalls[1].url,
+    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands/id-battle`,
+    'a changed command is edited by its id'
+  );
+  assert.deepEqual(
+    JSON.parse(fixCalls[1].body).options.map((option) => option.required),
+    [false, false],
+    'the edited command gets the new optional options'
+  );
+  assert.equal(
+    fixCalls[2].url,
+    `https://discord.com/api/v10/applications/${TEST_DISCORD_APP_ID}/commands`
+  );
+  assert.equal(JSON.parse(fixCalls[2].body).name, 'link', 'the missing /link command is created');
+  assert.ok(fixCalls.every((call) => call.method !== 'PUT'), 'the full list is never overwritten');
+
+  // A 429 waits for retry_after and tries the same command write again.
   const rateCalls = [];
   let rateWaited = 0;
   const rateRegistrar = createDiscordCommands({
@@ -4018,7 +4077,10 @@ try {
     guildId: '',
     fetchImpl: async (url, options = {}) => {
       rateCalls.push(options.method);
-      if (options.method === 'PUT' && rateCalls.filter((m) => m === 'PUT').length === 1) {
+      if (options.method === 'GET') {
+        return { ok: true, status: 200, json: async () => oldList, text: async () => '[]' };
+      }
+      if (options.method === 'POST' && rateCalls.filter((m) => m === 'POST').length === 1) {
         return {
           ok: false,
           status: 429,
@@ -4027,7 +4089,7 @@ try {
           text: async () => '{}',
         };
       }
-      return { ok: true, status: 200, json: async () => ([]), text: async () => '[]' };
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
     },
     sleep: async (ms) => {
       rateWaited += ms;
@@ -4035,7 +4097,7 @@ try {
     log: quietLog,
   });
   assert.equal(await rateRegistrar.registerCommands(), true, 'a 429 is retried');
-  assert.deepEqual(rateCalls, ['GET', 'PUT', 'PUT']);
+  assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST', 'POST']);
   assert.equal(rateWaited, 2000, 'the retry waits for retry_after');
 
   // HTTP endpoint: PING passes Discord signature checks, bad signatures fail.

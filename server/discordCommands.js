@@ -670,82 +670,83 @@ export function createDiscordCommands({
     }
   }
 
-  // Discord limits command writes. A 429 says when to try again; the free
-  // host wakes many times, so the list is only sent when it changed.
+  // Discord limits command writes. A full overwrite (PUT) of the global list
+  // is the most limited, so the server reads the list first and only creates
+  // the missing commands or edits the ones that changed. A 429 says when to
+  // try again.
   const MAX_REGISTER_TRIES = 5;
   const MAX_REGISTER_WAIT_MS = 15 * 60 * 1000;
 
-  /** Keep only the fields we send, so a stored list can be compared. */
-  function commandShape(list) {
-    if (!Array.isArray(list)) return null;
-    return list
-      .map((command) => ({
-        name: String(command?.name || ''),
-        description: String(command?.description || ''),
-        options: (Array.isArray(command?.options) ? command.options : []).map((option) => ({
-          type: option?.type,
-          name: option?.name,
-          description: option?.description,
-          required: Boolean(option?.required),
-          autocomplete: Boolean(option?.autocomplete),
-        })),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+  /** Keep only the fields we send, so a stored command can be compared. */
+  function commandShape(command) {
+    return {
+      name: String(command?.name || ''),
+      description: String(command?.description || ''),
+      options: (Array.isArray(command?.options) ? command.options : []).map((option) => ({
+        type: option?.type,
+        name: option?.name,
+        description: option?.description,
+        required: Boolean(option?.required),
+        autocomplete: Boolean(option?.autocomplete),
+      })),
+    };
   }
 
-  /** True when Discord already lists exactly these commands. */
-  async function alreadyRegistered(url) {
-    try {
-      const response = await request(url, {
-        method: 'GET',
-        headers: { Authorization: `Bot ${token}` },
-      });
-      if (!response?.ok) return false;
-      const list = await response.json();
-      return (
-        JSON.stringify(commandShape(list)) === JSON.stringify(commandShape(DISCORD_COMMANDS))
-      );
-    } catch {
-      return false;
-    }
+  function sameCommandSent(a, b) {
+    return JSON.stringify(commandShape(a)) === JSON.stringify(commandShape(b));
   }
 
-  /** Register all slash commands. Needs the bot token. */
-  async function registerCommands() {
-    if (!canRegister) return false;
-    const url = `${DISCORD_API}/applications/${appId}${guild ? `/guilds/${guild}` : ''}/commands`;
-    const quiet = process.env.SUPPRESS_ERROR_LOGS === '1';
-    if (await alreadyRegistered(url)) {
-      if (!quiet) log.log?.('[discord] commands are already up to date');
-      return true;
+  /** Say why Discord refused a command write. Never shows the token. */
+  async function logFailure(status, body) {
+    if (process.env.SUPPRESS_ERROR_LOGS === '1') return;
+    const bits = [
+      body?.message,
+      body?.code ? `code ${body.code}` : '',
+      body?.errors ? JSON.stringify(body.errors) : '',
+    ];
+    const reason = bits.filter(Boolean).join(' | ').slice(0, 300);
+    let hint = '';
+    if (status === 401 || status === 403) {
+      const issue = describeBotToken({ token, applicationId: appId, publicKey: key });
+      if (issue !== 'ok') {
+        hint = ` | DISCORD_BOT_TOKEN ${issue}.`;
+      } else if (await tokenAccepted()) {
+        hint = ' | Discord accepts the bot token, but refused this command. Check DISCORD_APPLICATION_ID.';
+      } else {
+        hint = ' | Discord does not accept the bot token. Reset it on the Bot page and save the full new value in Render.';
+      }
     }
+    log.warn?.(
+      `[discord] command registration failed with status ${status}${reason ? `: ${reason}` : ''}${hint}`
+    );
+  }
+
+  /** Create or edit one command. Wait and try again when rate limited. */
+  async function writeCommand(url, method, body) {
     for (let attempt = 1; attempt <= MAX_REGISTER_TRIES; attempt += 1) {
       try {
         const response = await request(url, {
-          method: 'PUT',
+          method,
           headers: {
             // Discord bot auth uses the "Bot " scheme, not "Bearer".
             Authorization: `Bot ${token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(DISCORD_COMMANDS),
+          body: JSON.stringify(body),
         });
-        if (response?.ok) {
-          if (!quiet) log.log?.('[discord] commands registered');
-          return true;
-        }
-        let body = null;
+        if (response?.ok) return true;
+        let payload = null;
         try {
-          body = await response.json();
+          payload = await response.json();
         } catch {
-          body = null;
+          payload = null;
         }
         if (response?.status === 429 && attempt < MAX_REGISTER_TRIES) {
           const headerSec = Number(response?.headers?.get?.('retry-after'));
-          const bodySec = Number(body?.retry_after);
+          const bodySec = Number(payload?.retry_after);
           const seconds = bodySec > 0 ? bodySec : headerSec > 0 ? headerSec : 60;
           const waitMs = Math.min(Math.max(seconds * 1000, 1000), MAX_REGISTER_WAIT_MS);
-          if (!quiet) {
+          if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
             log.warn?.(
               `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitMs / 1000)} seconds.`
             );
@@ -753,31 +754,10 @@ export function createDiscordCommands({
           await sleep(waitMs);
           continue;
         }
-        if (!quiet) {
-          const bits = [
-            body?.message,
-            body?.code ? `code ${body.code}` : '',
-            body?.errors ? JSON.stringify(body.errors) : '',
-          ];
-          const reason = bits.filter(Boolean).join(' | ').slice(0, 300);
-          let hint = '';
-          if (response?.status === 401 || response?.status === 403) {
-            const issue = describeBotToken({ token, applicationId: appId, publicKey: key });
-            if (issue !== 'ok') {
-              hint = ` | DISCORD_BOT_TOKEN ${issue}.`;
-            } else if (await tokenAccepted()) {
-              hint = ' | Discord accepts the bot token, but refused this command. Check DISCORD_APPLICATION_ID.';
-            } else {
-              hint = ' | Discord does not accept the bot token. Reset it on the Bot page and save the full new value in Render.';
-            }
-          }
-          log.warn?.(
-            `[discord] command registration failed with status ${response?.status}${reason ? `: ${reason}` : ''}${hint}`
-          );
-        }
+        await logFailure(response?.status, payload);
         return false;
       } catch (err) {
-        if (!quiet) {
+        if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
           log.warn?.(
             '[discord] command registration failed:',
             err?.name === 'AbortError' ? 'timeout' : 'network error'
@@ -787,6 +767,61 @@ export function createDiscordCommands({
       }
     }
     return false;
+  }
+
+  /** Add missing slash commands and edit changed ones. Needs the bot token. */
+  async function registerCommands() {
+    if (!canRegister) return false;
+    const url = `${DISCORD_API}/applications/${appId}${guild ? `/guilds/${guild}` : ''}/commands`;
+    const quiet = process.env.SUPPRESS_ERROR_LOGS === '1';
+    let existing;
+    try {
+      const response = await request(url, {
+        method: 'GET',
+        headers: { Authorization: `Bot ${token}` },
+      });
+      if (!response?.ok) {
+        let body = null;
+        try {
+          body = await response.json();
+        } catch {
+          body = null;
+        }
+        await logFailure(response?.status, body);
+        return false;
+      }
+      existing = await response.json();
+    } catch (err) {
+      if (!quiet) {
+        log.warn?.(
+          '[discord] command registration failed:',
+          err?.name === 'AbortError' ? 'timeout' : 'network error'
+        );
+      }
+      return false;
+    }
+    const known = new Map(
+      (Array.isArray(existing) ? existing : []).map((command) => [String(command?.name || ''), command])
+    );
+    // A missing command is created with POST. A changed one is edited with
+    // PATCH by its id, so existing commands are not created again.
+    const changed = DISCORD_COMMANDS.filter((command) => {
+      const found = known.get(command.name);
+      return !found || !sameCommandSent(found, command);
+    });
+    if (!changed.length) {
+      if (!quiet) log.log?.('[discord] commands are already up to date');
+      return true;
+    }
+    for (const command of changed) {
+      const found = known.get(command.name);
+      const id = String(found?.id || '').trim();
+      const target = id ? `${url}/${id}` : url;
+      const ok = await writeCommand(target, id ? 'PATCH' : 'POST', command);
+      if (!ok) return false;
+    }
+    if (!quiet) log.log?.('[discord] commands registered');
+    return true;
   }
 
   function requireWallet(options, userId) {
