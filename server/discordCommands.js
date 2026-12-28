@@ -671,7 +671,7 @@ export function createDiscordCommands({
   // the missing commands or edits the ones that changed. When Discord answers
   // 429, its wait time is saved in the ledger, so a later wake does not ask
   // too early, and a timer retries when the wait ends.
-  const MAX_REGISTER_WAIT_MS = 15 * 60 * 1000;
+  const MAX_REGISTER_WAIT_MS = 24 * 60 * 60 * 1000;
   let retryTimer = null;
 
   /** Read a response body as JSON when it is JSON, or short text. */
@@ -689,13 +689,17 @@ export function createDiscordCommands({
     }
   }
 
-  /** Wait time Discord asked for, in milliseconds. */
-  function retryWaitMs(response, body) {
+  /** Wait time Discord asked for: the raw seconds and the safe milliseconds. */
+  function retryWait(response, body) {
     const headerSec = Number(response?.headers?.get?.('retry-after'));
     const resetSec = Number(response?.headers?.get?.('x-ratelimit-reset-after'));
     const bodySec = Number(body?.retry_after);
-    const seconds = bodySec > 0 ? bodySec : headerSec > 0 ? headerSec : resetSec > 0 ? resetSec : 60;
-    return Math.min(Math.max(seconds * 1000, 1000), MAX_REGISTER_WAIT_MS);
+    const asked = bodySec > 0 ? bodySec : headerSec > 0 ? headerSec : resetSec > 0 ? resetSec : 0;
+    const seconds = asked > 0 ? asked : 60;
+    return {
+      raw: asked > 0 ? asked : null,
+      ms: Math.min(Math.max(seconds * 1000, 1000), MAX_REGISTER_WAIT_MS),
+    };
   }
 
   /** Keep only the fields we send, so a stored command can be compared. */
@@ -778,20 +782,22 @@ export function createDiscordCommands({
   }
 
   /** Log the wait, save it, and try again when it ends. */
-  async function holdOff(response, body) {
-    const waitMs = retryWaitMs(response, body);
+  async function holdOff(call, response, body) {
+    const wait = retryWait(response, body);
     if (process.env.SUPPRESS_ERROR_LOGS !== '1') {
       log.warn?.(
-        `[discord] command registration is rate limited. Trying again in ${Math.ceil(waitMs / 1000)} seconds.`
+        `[discord] rate limited on ${call}: retry_after ${
+          wait.raw === null ? 'not given' : `${wait.raw}s`
+        }. Trying again in ${Math.ceil(wait.ms / 1000)} seconds.`
       );
     }
-    await saveRetryAt(now() + waitMs);
-    scheduleRetry(waitMs);
+    await saveRetryAt(now() + wait.ms);
+    scheduleRetry(wait.ms);
     return false;
   }
 
   /** Create or edit one command once. A 429 is handled by holdOff. */
-  async function writeCommand(url, method, body) {
+  async function writeCommand(url, call, method, body) {
     try {
       const response = await request(url, {
         method,
@@ -805,7 +811,7 @@ export function createDiscordCommands({
       if (response?.ok) return { ok: true };
       const payload = await readBody(response);
       if (response?.status === 429) {
-        return { ok: false, rateLimited: true, response, body: payload };
+        return { ok: false, rateLimited: true, call, response, body: payload };
       }
       await logFailure(response?.status, payload);
       return { ok: false };
@@ -844,7 +850,7 @@ export function createDiscordCommands({
       });
       if (!response?.ok) {
         const body = await readBody(response);
-        if (response?.status === 429) return holdOff(response, body);
+        if (response?.status === 429) return holdOff('GET commands', response, body);
         await logFailure(response?.status, body);
         return false;
       }
@@ -874,9 +880,10 @@ export function createDiscordCommands({
     for (const command of changed) {
       const found = known.get(command.name);
       const id = String(found?.id || '').trim();
+      const method = id ? 'PATCH' : 'POST';
       const target = id ? `${url}/${id}` : url;
-      const result = await writeCommand(target, id ? 'PATCH' : 'POST', command);
-      if (result.rateLimited) return holdOff(result.response, result.body);
+      const result = await writeCommand(target, `${method} /${command.name}`, method, command);
+      if (result.rateLimited) return holdOff(result.call, result.response, result.body);
       if (!result.ok) return false;
     }
     if (!quiet) log.log?.('[discord] commands registered');

@@ -4070,6 +4070,7 @@ try {
   // A 429 saves the wait from retry_after in the ledger and retries after it.
   const rateCalls = [];
   const rateTimers = [];
+  const rateLog = [];
   let rateNow = 1_000_000;
   let ratePosts = 0;
   const rateLedger = {
@@ -4087,6 +4088,10 @@ try {
     setTimer: (fn, ms) => {
       rateTimers.push(ms);
       return { unref() {} };
+    },
+    log: {
+      warn: (...args) => rateLog.push(args.join(' ')),
+      log: (...args) => rateLog.push(args.join(' ')),
     },
     fetchImpl: async (url, options = {}) => {
       rateCalls.push(options.method);
@@ -4108,11 +4113,18 @@ try {
       }
       return { ok: true, status: 200, json: async () => ({}), text: async () => '[]' };
     },
-    log: quietLog,
   });
+  process.env.SUPPRESS_ERROR_LOGS = '';
   assert.equal(await rateRegistrar.registerCommands(), false, 'a 429 stops the writes for now');
+  process.env.SUPPRESS_ERROR_LOGS = '1';
   assert.deepEqual(rateCalls, ['GET', 'PATCH', 'POST']);
   assert.deepEqual(rateTimers, [2000], 'the retry waits for retry_after');
+  assert.ok(
+    rateLog.some(
+      (line) => line.includes('rate limited on POST /link') && line.includes('retry_after 2s')
+    ),
+    `the log names the call and the wait: ${JSON.stringify(rateLog)}`
+  );
   assert.equal(
     rateLedger.state.discord.registerRetryAt,
     rateNow + 2000,
